@@ -24,7 +24,7 @@ jobs:
     steps:
       # 1. 检出代码
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # 2. 安装中文字体并设置上海时区
       - name: 安装中文字体并设置上海时区
@@ -36,14 +36,14 @@ jobs:
 
       # 3. 设置 Python 环境
       - name: 设置 Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: 'pip'
 
       # 4. 安装 Chrome 浏览器
       - name: 安装 Chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
 
@@ -55,7 +55,7 @@ jobs:
 
       # 6. 缓存 Cookie (避免每日重复登录)
       - name: 缓存 Cookie
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: temp/cookies
           key: cookies-${{ github.run_id }}
@@ -94,7 +94,7 @@ jobs:
       # 8. 上传日志（可选，方便排查问题）
       - name: 上传日志
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: checkin-logs-${{ github.run_number }}
           path: logs/
