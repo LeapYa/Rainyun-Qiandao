@@ -1,9 +1,13 @@
 name: 雨云每日签到
 
 on:
-  # 定时触发 - 每天北京时间 6:45 执行 (UTC 22:45) - 提前避开高峰队列拥堵
+  # 定时触发 - 每天两次
+  # - 北京时间 06:45 (UTC 22:45)：主触发
+  # - 北京时间 12:00 (UTC 04:00)：兜底触发，应对 GitHub schedule 延迟数小时甚至整天跳过
+  # 两次触发都先读签到状态缓存：当天已成功签到的运行直接跳过脚本，不登录雨云、不重复签到
   schedule:
     - cron: '45 22 * * *'
+    - cron: '0 4 * * *'
   
   # 代码推送时触发 (修改此文件时立即运行，用于激活定时器)
   # 限定 branches 后，推 tag 不再触发（push.paths 对 tag 推送不生效，
@@ -49,35 +53,75 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      # 2. 安装中文字体并设置上海时区
+      # 2. 计算今日日期（按上海时区，与雨云签到周期一致）
+      - name: 计算今日日期
+        id: today
+        env:
+          TZ: Asia/Shanghai
+        run: echo "date=$(date +%F)" >> "$GITHUB_OUTPUT"
+
+      # 3. 恢复签到状态缓存：文件里只存最近一次成功签到的日期
+      # key 带日期和 run_id，保证每次运行都能写入新缓存；restore-keys 取最近一次
+      - name: 恢复签到状态缓存
+        uses: actions/cache@v4
+        with:
+          path: temp/checkin-state.txt
+          key: checkin-state-${{ steps.today.outputs.date }}-${{ github.run_id }}
+          restore-keys: |
+            checkin-state-
+
+      # 4. 当日已成功签到则跳过后续全部步骤；缓存里是旧日期即视为过期，正常执行
+      - name: 判断今日是否已签到
+        id: state
+        env:
+          TODAY: ${{ steps.today.outputs.date }}
+        run: |
+          mkdir -p temp
+          LAST="$(cat temp/checkin-state.txt 2>/dev/null || true)"
+          if [ "$LAST" = "$TODAY" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "今日（$TODAY）已签到成功，跳过本次执行"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "最近成功签到日期: ${LAST:-无}，本次需要执行"
+          fi
+          # 缓存路径必须存在才能保存；执行失败时不写入今天的日期，不会被误判为已签到
+          [ -f temp/checkin-state.txt ] || : > temp/checkin-state.txt
+
+      # 5. 安装中文字体并设置上海时区
       - name: 安装中文字体并设置上海时区
+        if: steps.state.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y fonts-wqy-zenhei tzdata xvfb
           sudo ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
           echo Asia/Shanghai | sudo tee /etc/timezone > /dev/null
 
-      # 3. 设置 Python 环境
+      # 6. 设置 Python 环境
       - name: 设置 Python 3.11
+        if: steps.state.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: 'pip'
 
-      # 4. 安装 Chrome 浏览器
+      # 7. 安装 Chrome 浏览器
       - name: 安装 Chrome
+        if: steps.state.outputs.skip != 'true'
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: stable
 
-      # 5. 安装 Python 依赖
+      # 8. 安装 Python 依赖
       - name: 安装依赖
+        if: steps.state.outputs.skip != 'true'
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
 
-      # 6. 缓存 Cookie (避免每日重复登录)
+      # 9. 缓存 Cookie (避免每日重复登录)
       - name: 缓存 Cookie
+        if: steps.state.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: temp/cookies
@@ -85,8 +129,10 @@ jobs:
           restore-keys: |
             cookies-
 
-      # 7. 执行签到
+      # 10. 执行签到
       - name: 执行签到
+        id: checkin
+        if: steps.state.outputs.skip != 'true'
         env:
           # 从 GitHub Secrets 读取账号密码（手动触发时可由 inputs 覆盖，用于测试）
           RAINYUN_USERNAME: ${{ github.event.inputs.test_username || secrets.RAINYUN_USERNAME }}
@@ -117,16 +163,23 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" python rainyun.py
 
-      # 8. 上传日志（可选，方便排查问题）
+      # 11. 签到成功才记录日期，写入后由缓存 post 步骤保存，当天后续运行据此跳过
+      - name: 记录今日已签到
+        if: steps.checkin.outcome == 'success'
+        env:
+          TODAY: ${{ steps.today.outputs.date }}
+        run: echo "$TODAY" > temp/checkin-state.txt
+
+      # 12. 上传日志（可选，方便排查问题）
       - name: 上传日志
-        if: always()
+        if: always() && steps.state.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: checkin-logs-${{ github.run_number }}
           path: logs/
           retention-days: 7
 
-      # 9. 仓库保活（GitHub 规则：公开仓库 60 天无 commit 推送会自动禁用 scheduled workflow；
+      # 13. 仓库保活（GitHub 规则：公开仓库 60 天无 commit 推送会自动禁用 scheduled workflow；
       #    每日签到运行不算仓库活动。距今 ≥45 天时自动推送一个轻量 keepalive 提交，留 15 天缓冲）
       - name: 仓库保活（防止 60 天无提交导致定时任务被禁用）
         if: always()
