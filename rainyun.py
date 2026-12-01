@@ -2505,6 +2505,40 @@ def pick_reward_button(driver, choice, timeout, logger_adapter):
     return wait.until(EC.element_to_be_clickable(buttons[0])), False
 
 
+def click_cap_trigger(driver, wait_seconds, logger_adapter):
+    """点击 Cap 验证组件的触发按钮（雨云 2026-12 起为点击触发模式）。
+
+    Cap widget 是 <cap> 自定义元素 + open shadow DOM，触发按钮在 shadowRoot 的
+    .captcha-trigger（role=button），点击它才开始 PoW 计算；widget 就绪前带
+    disabled 属性。隐形自动模式（旧行为）没有该按钮——等 wait_seconds 秒仍找
+    不到就返回 False，按原流程继续，两种模式兼容。
+    """
+    modules = import_selenium_modules()
+    ActionChains = modules['ActionChains']
+    By = modules['By']
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        try:
+            cap = driver.find_element(By.CSS_SELECTOR, "cap")
+            trigger = cap.get_shadow_root().find_element(
+                By.CSS_SELECTOR, ".captcha-trigger")
+            if trigger.get_attribute("disabled") is None:
+                # 拟人点击：先小偏移移动到按钮，停顿后按下
+                ac = ActionChains(driver)
+                ac.move_to_element_with_offset(
+                    trigger, random.randint(-6, 6), random.randint(-4, 4))
+                ac.pause(random.uniform(0.15, 0.35))
+                ac.click()
+                ac.perform()
+                logger_adapter.info("已点击 Cap 点击验证按钮，等待 PoW 计算")
+                return True
+        except Exception:
+            pass  # widget 尚未渲染/未就绪，继续等
+        time.sleep(0.5)
+    logger_adapter.info("未出现 Cap 点击验证按钮（可能仍是隐形自动模式），按原流程继续")
+    return False
+
+
 def save_cookies(driver, account_id):
     """保存当前账号的 Cookie 到本地文件"""
     import json
@@ -3054,6 +3088,9 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                     f"{'' if reward_matched else '，未匹配已回退'}）"
                 )
                 reward.click()
+                # 雨云 2026-12 起 Cap 改为点击触发模式：点完奖励后需点击页面里的
+                # Cap 验证按钮才开始 PoW；隐形自动模式找不到按钮，按原流程走
+                click_cap_trigger(driver, 10, logger_adapter)
                 if wait_captcha_or_modal(driver, timeout) == "captcha":
                     logger_adapter.info("处理验证码")
                     solve_visible_captcha()
