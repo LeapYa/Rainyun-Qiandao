@@ -2508,34 +2508,77 @@ def pick_reward_button(driver, choice, timeout, logger_adapter):
 def click_cap_trigger(driver, wait_seconds, logger_adapter):
     """点击 Cap 验证组件的触发按钮（雨云 2026-12 起为点击触发模式）。
 
-    Cap widget 是 <cap> 自定义元素 + open shadow DOM，触发按钮在 shadowRoot 的
-    .captcha-trigger（role=button），点击它才开始 PoW 计算；widget 就绪前带
-    disabled 属性。隐形自动模式（旧行为）没有该按钮——等 wait_seconds 秒仍找
-    不到就返回 False，按原流程继续，两种模式兼容。
+    Cap widget 是 <cap-widget> 自定义元素 + open shadow DOM，触发按钮在
+    shadowRoot 的 .captcha-trigger（role=button），点击它才开始 PoW 计算；
+    widget 就绪前带 disabled 属性。隐形自动模式（旧行为）没有该按钮——等
+    wait_seconds 秒仍找不到就返回 False，按原流程继续，两种模式兼容。
+
+    点击用 JS 在 shadowRoot 内直接调用，避免 widget 重渲染导致元素 stale。
     """
     modules = import_selenium_modules()
-    ActionChains = modules['ActionChains']
     By = modules['By']
+    CLICK_JS = """
+        const host = arguments[0];
+        const root = host.shadowRoot;
+        if (!root) return 'no-shadow-root';
+        const t = root.querySelector('.captcha-trigger');
+        if (!t) return 'no-trigger';
+        if (t.hasAttribute('disabled')) return 'disabled';
+        t.click();
+        return 'clicked';
+    """
     deadline = time.time() + wait_seconds
+    last_state = None
     while time.time() < deadline:
+        widgets = []
         try:
-            cap = driver.find_element(By.CSS_SELECTOR, "cap")
-            trigger = cap.get_shadow_root().find_element(
-                By.CSS_SELECTOR, ".captcha-trigger")
-            if trigger.get_attribute("disabled") is None:
-                # 拟人点击：先小偏移移动到按钮，停顿后按下
-                ac = ActionChains(driver)
-                ac.move_to_element_with_offset(
-                    trigger, random.randint(-6, 6), random.randint(-4, 4))
-                ac.pause(random.uniform(0.15, 0.35))
-                ac.click()
-                ac.perform()
+            widgets = driver.find_elements(By.CSS_SELECTOR, "cap-widget")
+        except Exception:
+            pass
+        for w in widgets:
+            try:
+                last_state = driver.execute_script(CLICK_JS, w)
+            except Exception as exc:
+                last_state = f"error:{type(exc).__name__}"
+            if last_state == "clicked":
                 logger_adapter.info("已点击 Cap 点击验证按钮，等待 PoW 计算")
                 return True
+        time.sleep(0.4)
+
+    # 兼容 widget 被嵌进 iframe 的情况
+    try:
+        iframe_count = len(driver.find_elements(By.TAG_NAME, "iframe"))
+        for idx in range(iframe_count):
+            driver.switch_to.default_content()
+            driver.switch_to.frame(idx)
+            for w in driver.find_elements(By.CSS_SELECTOR, "cap-widget"):
+                try:
+                    state = driver.execute_script(CLICK_JS, w)
+                except Exception:
+                    state = None
+                if state == "clicked":
+                    logger_adapter.info("已点击 iframe 内的 Cap 点击验证按钮，等待 PoW 计算")
+                    return True
+    except Exception:
+        pass
+    finally:
+        try:
+            driver.switch_to.default_content()
         except Exception:
-            pass  # widget 尚未渲染/未就绪，继续等
-        time.sleep(0.5)
-    logger_adapter.info("未出现 Cap 点击验证按钮（可能仍是隐形自动模式），按原流程继续")
+            pass
+
+    # 找不到按钮：输出页面现状，便于判断是新结构还是隐形模式
+    diag = {"cap-widget": 0, "trigger_state": last_state or "无 widget"}
+    try:
+        diag["cap-widget"] = len(driver.find_elements(By.CSS_SELECTOR, "cap-widget"))
+        iframes = driver.find_elements(By.TAG_NAME, "iframe")
+        diag["iframes"] = [
+            ((f.get_attribute("id") or "")[:16] + "@" + (f.get_attribute("src") or "")[:40])
+            for f in iframes
+        ][:4]
+    except Exception:
+        pass
+    logger_adapter.info(f"未出现 Cap 点击验证按钮，按原流程继续（诊断: {diag}）")
     return False
 
 
@@ -2869,14 +2912,24 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             logger_adapter.info("Cookie 已失效，使用账号密码登录")
             
             try:
-                username = wait.until(EC.visibility_of_element_located((By.NAME, 'login-field')))
-                password = wait.until(EC.visibility_of_element_located((By.NAME, 'login-password')))
-                username.send_keys(current_user)
-                password.send_keys(current_pwd)
-                # 填充账号密码可能触发 Vue 重渲染，按钮在填完后重新获取，避免引用失效
-                login_button = wait.until(EC.element_to_be_clickable((By.XPATH,
-                    '//*[@id="app"]/div[1]/div[1]/div/div[2]/fade/div/div/span/form/button')))
-                login_button.click()
+                # 表单元素在页面加载/样式生效时可能被 Vue 重渲染，读取后立刻操作会
+                # 抛 stale element；整段重试几次，超时仍交给外层超时分支处理
+                for attempt in range(3):
+                    try:
+                        username = wait.until(EC.visibility_of_element_located((By.NAME, 'login-field')))
+                        password = wait.until(EC.visibility_of_element_located((By.NAME, 'login-password')))
+                        username.send_keys(current_user)
+                        password.send_keys(current_pwd)
+                        # 填充账号密码可能触发 Vue 重渲染，按钮在填完后重新获取，避免引用失效
+                        login_button = wait.until(EC.element_to_be_clickable((By.XPATH,
+                            '//*[@id="app"]/div[1]/div[1]/div/div[2]/fade/div/div/span/form/button')))
+                        login_button.click()
+                        break
+                    except Exception as exc:
+                        if "stale" not in str(exc).lower() or attempt == 2:
+                            raise
+                        logger_adapter.warning("登录表单元素被重渲染，重试填写")
+                        time.sleep(1)
             except TimeoutException:
                 # 登录表单元素超时未找到：通常是代理太慢导致 JS bundle 没下载完，页面没渲染
                 logger_adapter.error("登录表单加载超时，疑似代理过慢导致页面未渲染完成")
