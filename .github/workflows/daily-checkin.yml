@@ -134,9 +134,10 @@ jobs:
         id: checkin
         if: steps.state.outputs.skip != 'true'
         env:
-          # 从 GitHub Secrets 读取账号密码（手动触发时可由 inputs 覆盖，用于测试）
+          # 从 GitHub Secrets 读取账号、密码和备注，手动测试时可覆盖登录凭据
           RAINYUN_USERNAME: ${{ github.event.inputs.test_username || secrets.RAINYUN_USERNAME }}
           RAINYUN_PASSWORD: ${{ github.event.inputs.test_password || secrets.RAINYUN_PASSWORD }}
+          RAINYUN_ACCOUNT_LABELS: ${{ !github.event.inputs.test_username && !github.event.inputs.test_password && secrets.RAINYUN_ACCOUNT_LABELS || '' }}
           # 可选：通知配置
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           WXPUSHER_APP_TOKEN: ${{ secrets.WXPUSHER_APP_TOKEN }}

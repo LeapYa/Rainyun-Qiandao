@@ -7,11 +7,14 @@ import schedule
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from html import escape as escape_html
+from string import punctuation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
+MARKDOWN_ESCAPES = str.maketrans({char: f"\\{char}" for char in punctuation})
 
 
 def get_app_timezone_name():
@@ -1516,7 +1519,7 @@ def generate_html_report(results, screenshot_mode='all'):
             <!-- 上半部分：用户信息 + 状态徽标 -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                 <div class="row-item" style="font-weight: 600; font-size: 15px;">
-                    <span>{res['username']}</span>
+                    <span>{escape_html(res['username'])}</span>
                 </div>
                 <span style="background-color: {status_bg}; color: {status_color}; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600;">
                     {'签到成功' if res['status'] else '签到失败'}
@@ -1563,14 +1566,15 @@ def generate_markdown_report(results, compact=False):
     
     for res in results:
         status_icon = "✅" if res['status'] else "❌"
+        display_name = res['username'].translate(MARKDOWN_ESCAPES)
         
         if compact and res['status']:
             # 精简模式：成功账号一行搞定
             points_str = f" | {res['points']}积分" if res.get('points') else ""
-            md += f"- {status_icon} {res['username']}{points_str}\n"
+            md += f"- {status_icon} {display_name}{points_str}\n"
         else:
             # 完整模式 或 失败账号
-            md += f"### {status_icon} {res['username']}\n"
+            md += f"### {status_icon} {display_name}\n"
             
             if res.get('points'):
                 points = res['points']
@@ -1616,7 +1620,7 @@ def generate_summary_report(results, fmt='html'):
                 detail = f" — {res['msg']}"
                 if res.get('retries', 0) > 0:
                     detail += f" (重试{res['retries']}次)"
-            lines.append(f'<p>{icon} {res["username"]}{detail}</p>')
+            lines.append(f'<p>{icon} {escape_html(res["username"])}{detail}</p>')
         
         lines.append('<hr>')
         lines.append('<p style="font-size: 12px; color: #9ca3af;">Powered by Rainyun-Qiandao</p>')
@@ -1643,7 +1647,8 @@ def generate_summary_report(results, fmt='html'):
             detail = f" — {res['msg']}"
             if res.get('retries', 0) > 0:
                 detail += f" (重试{res['retries']}次)"
-        lines.append(f'{prefix}{icon} {res["username"]}{detail}')
+        display_name = res['username'] if plain_text else res['username'].translate(MARKDOWN_ESCAPES)
+        lines.append(f'{prefix}{icon} {display_name}{detail}')
 
     if not plain_text:
         lines.extend(['---', 'Powered by Rainyun-Qiandao'])
@@ -1902,10 +1907,22 @@ def cleanup_old_screenshots(screenshot_dir, days=7):
 
 
 
+def mask_notification_account(username):
+    """保留账号两端的少量字符，同时隐藏至少一个字符。"""
+    visible_chars = min(3, (len(username) - 1) // 2)
+    if visible_chars <= 0:
+        return "***"
+    return f"{username[:visible_chars]}***{username[-visible_chars:]}"
+
+
 def parse_accounts():
-    """解析多账号配置"""
+    """解析账号凭据及对应的通知备注。"""
     usernames = os.getenv("RAINYUN_USERNAME", "").split("|")
     passwords = os.getenv("RAINYUN_PASSWORD", "").split("|")
+    configured_labels = [
+        " ".join(label.splitlines()).strip()
+        for label in os.getenv("RAINYUN_ACCOUNT_LABELS", "").split("|")
+    ]
     
     # 确保用户名和密码数量匹配
     if len(usernames) != len(passwords):
@@ -1914,21 +1931,28 @@ def parse_accounts():
         usernames = usernames[:min_len]
         passwords = passwords[:min_len]
     
-    # 过滤空值
-    accounts = [(u.strip(), p.strip()) for u, p in zip(usernames, passwords) if u.strip() and p.strip()]
+    # 跳过空凭据，备注仍按原配置位置匹配
+    accounts = []
+    account_labels = []
+    for index, (username, password) in enumerate(zip(usernames, passwords)):
+        username, password = username.strip(), password.strip()
+        if username and password:
+            accounts.append((username, password))
+            account_labels.append(configured_labels[index] if index < len(configured_labels) else "")
     
     if not accounts:
         # 如果没有多账号配置，使用单账号兼容模式
         single_user = os.getenv("RAINYUN_USERNAME", "username")
         single_pwd = os.getenv("RAINYUN_PASSWORD", "password")
         accounts = [(single_user, single_pwd)]
+        account_labels = [configured_labels[0]]
     
     logger.info(f"检测到 {len(accounts)} 个账号")
     for i, (username, _) in enumerate(accounts, 1):
         masked_user = f"{username[:3]}***{username[-3:] if len(username) > 6 else username}"
         logger.info(f"账号 {i}: {masked_user}")
     
-    return accounts
+    return accounts, account_labels
 
 
 def run_all_accounts():
@@ -1942,7 +1966,7 @@ def run_all_accounts():
     max_workers = int(os.getenv("MAX_WORKERS", "3"))
     stagger_delay = int(os.getenv("MAX_DELAY", "15"))  # 账号间错开启动时间（秒）
     
-    accounts = parse_accounts()
+    accounts, account_labels = parse_accounts()
     results = {}
     
     # 初始化每个账号的结果
@@ -2124,19 +2148,27 @@ def run_all_accounts():
                 screenshot_mode = 'failed_only'
             logger.info(f"截图策略: {screenshot_mode}")
             
+            notification_results = [
+                {
+                    **(result or {'status': False, 'msg': '签到任务执行异常'}),
+                    'username': label or mask_notification_account(username),
+                }
+                for (username, _), result, label in zip(accounts, final_results, account_labels)
+            ]
+
             # 生成各渠道所需的报告格式
             context = {
-                'html_email':        generate_html_report(final_results, screenshot_mode=screenshot_mode),
-                'html_full':         generate_html_report(final_results, screenshot_mode=screenshot_mode),
-                'html_lite':         generate_html_report(final_results, screenshot_mode='none'),
-                'markdown_full':     generate_markdown_report(final_results, compact=False),
-                'markdown_lite':     generate_markdown_report(final_results, compact=True),
-                'summary_html':      generate_summary_report(final_results, fmt='html'),
-                'summary_markdown':  generate_summary_report(final_results, fmt='markdown'),
+                'html_email':        generate_html_report(notification_results, screenshot_mode=screenshot_mode),
+                'html_full':         generate_html_report(notification_results, screenshot_mode=screenshot_mode),
+                'html_lite':         generate_html_report(notification_results, screenshot_mode='none'),
+                'markdown_full':     generate_markdown_report(notification_results, compact=False),
+                'markdown_lite':     generate_markdown_report(notification_results, compact=True),
+                'summary_html':      generate_summary_report(notification_results, fmt='html'),
+                'summary_markdown':  generate_summary_report(notification_results, fmt='markdown'),
             }
             
             if qq_enabled:
-                context['summary_text'] = generate_summary_report(final_results, fmt='text')
+                context['summary_text'] = generate_summary_report(notification_results, fmt='text')
 
             # 记录各版本大小，便于调试
             for key, content in context.items():

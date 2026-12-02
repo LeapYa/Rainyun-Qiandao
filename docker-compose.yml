@@ -11,9 +11,10 @@ services:
         max-size: "10m"
         max-file: "7"
     environment:
-      # 雨云登录凭据 - 请在 .env 文件中配置
+      # 雨云账号配置，请在 .env 文件中填写
       - RAINYUN_USERNAME=${RAINYUN_USERNAME}
       - RAINYUN_PASSWORD=${RAINYUN_PASSWORD}
+      - RAINYUN_ACCOUNT_LABELS=${RAINYUN_ACCOUNT_LABELS:-}
       # Push Message
       - PUSHPLUS_TOKEN=${PUSHPLUS_TOKEN}
       # Push Message (WXPusher)
