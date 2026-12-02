@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 MARKDOWN_ESCAPES = str.maketrans({char: f"\\{char}" for char in punctuation})
+MARKDOWN_REPORT_KEYS = ('markdown_full', 'markdown_lite', 'summary_markdown')
 
 
 def get_app_timezone_name():
@@ -356,7 +357,7 @@ class WXPusherProvider(NotificationProvider):
 class DingTalkProvider(NotificationProvider):
     """钉钉机器人推送渠道"""
     MAX_BYTES = 18_000     # ~2 万字限额（预留 10% 安全余量）
-    CONTENT_KEYS = ['markdown_full', 'markdown_lite', 'summary_markdown']
+    CONTENT_KEYS = MARKDOWN_REPORT_KEYS
 
     def __init__(self, access_token, secret=None):
         self.access_token = access_token
@@ -413,7 +414,8 @@ class DingTalkProvider(NotificationProvider):
 class QQBotProvider(NotificationProvider):
     """QQ 开放平台机器人主动推送渠道"""
     API_BASE = "https://api.bot.qq.com"
-    MAX_BYTES = 1_500  # 控制单条纯文本通知的长度
+    MAX_BYTES = 1_500  # 控制单条 Markdown 通知的长度
+    CONTENT_KEYS = MARKDOWN_REPORT_KEYS
 
     def __init__(self, app_id, client_secret, group_openid, user_openid):
         self.app_id = app_id
@@ -422,6 +424,31 @@ class QQBotProvider(NotificationProvider):
             ("groups", group_openid, "发送群聊消息"),
             ("users", user_openid, "发送单聊消息"),
         )
+
+    def _screenshot_markdown(self, screenshots, byte_budget, headers):
+        heading = "\n\n### 签到截图"
+        remaining_bytes = byte_budget - len(heading.encode('utf-8'))
+        images = []
+        for display_name, screenshot_path in screenshots:
+            label = display_name.translate(MARKDOWN_ESCAPES)
+            prefix = f"\n\n![{label}]("
+            minimum_bytes = len((prefix + "qqbot-media://image/v1/x)").encode('utf-8'))
+            if remaining_bytes < minimum_bytes:
+                continue
+
+            url = self._upload_screenshot(screenshot_path, headers)
+            if not url:
+                continue
+
+            image = f"{prefix}{url})"
+            image_bytes = len(image.encode('utf-8'))
+            if image_bytes > remaining_bytes:
+                logging.info("QQ 机器人通知长度不足，省略超限截图")
+                break
+            images.append(image)
+            remaining_bytes -= image_bytes
+
+        return heading + ''.join(images) if images else ''
 
     def send(self, title, context):
         from urllib.parse import quote
@@ -435,15 +462,30 @@ class QQBotProvider(NotificationProvider):
         if not token:
             return False
 
-        content = self._safe_truncate(f"{title}\n\n{context['summary_text']}", self.MAX_BYTES)
         headers = {"Authorization": f"QQBot {token}"}
+        heading = f"## {title}\n\n"
+        reports = {
+            key: heading + context[key]
+            for key in self.CONTENT_KEYS
+            if context.get(key)
+        }
+        shortest_report_size = min(
+            (len(report.encode('utf-8')) for report in reports.values()),
+            default=self.MAX_BYTES,
+        )
+        screenshots = self._screenshot_markdown(
+            context.get('qq_screenshots', ()), self.MAX_BYTES - shortest_report_size, headers,
+        )
+        if screenshots:
+            reports = {key: report + screenshots for key, report in reports.items()}
+        content = self.select_content(reports)
         success = True
         for target_type, openid, action in self.targets:
             if not openid:
                 continue
             message_id = self._post(
                 f"/v2/{target_type}/{quote(openid, safe='')}/messages",
-                {"msg_type": 0, "content": content},
+                {"msg_type": 2, "markdown": {"content": content}},
                 "id",
                 action,
                 headers=headers,
@@ -453,6 +495,95 @@ class QQBotProvider(NotificationProvider):
             else:
                 success = False
         return success
+
+    def _upload_screenshot(self, screenshot_path, headers) -> "str | None":
+        from hashlib import md5, sha1
+        from pathlib import Path
+        from re import fullmatch
+        from urllib.parse import urlsplit
+
+        import requests
+
+        max_bytes = 10_000_000
+        content_types = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".gif": "image/gif",
+            ".webp": "image/webp",
+        }
+        try:
+            path = Path(screenshot_path)
+            extension = path.suffix.lower()
+            content_type = content_types.get(extension)
+            if not content_type:
+                logging.warning("QQ 机器人跳过截图（图片格式不支持）")
+                return None
+            with path.open("rb") as image_file:
+                image_bytes = image_file.read(max_bytes + 1)
+        except (OSError, TypeError, ValueError) as error:
+            logging.warning("QQ 机器人读取截图失败（%s）", type(error).__name__)
+            return None
+
+        if not 0 < len(image_bytes) <= max_bytes:
+            logging.warning("QQ 机器人跳过截图（图片为空或超过大小上限）")
+            return None
+
+        checksum = md5(image_bytes, usedforsecurity=False).hexdigest()
+        upload = self._post(
+            "/v2/media-images/prepare",
+            {
+                "file_name": f"screenshot{extension}",
+                "file_size": len(image_bytes),
+                "content_type": content_type,
+                "md5": checksum,
+                "sha1": sha1(image_bytes, usedforsecurity=False).hexdigest(),
+            },
+            None,
+            "申请截图上传",
+            headers=headers,
+        )
+        if not upload:
+            return None
+
+        upload_id = upload.get("upload_id")
+        upload_url = upload.get("presigned_url")
+        if not isinstance(upload_id, str) or not upload_id.strip() or not isinstance(upload_url, str):
+            logging.warning("QQ 机器人申请截图上传失败（响应缺少上传信息）")
+            return None
+
+        try:
+            target = urlsplit(upload_url)
+            if target.scheme != "https" or not target.hostname or target.username is not None:
+                logging.warning("QQ 机器人跳过截图（预签名地址无效）")
+                return None
+            response = requests.put(
+                upload_url, data=image_bytes, headers={"Content-Type": content_type},
+                timeout=30, allow_redirects=False,
+            )
+        except (ValueError, requests.RequestException) as error:
+            logging.warning("QQ 机器人上传截图失败（%s）", type(error).__name__)
+            return None
+
+        if not 200 <= response.status_code < 300:
+            logging.warning("QQ 机器人上传截图失败（HTTP %s）", response.status_code)
+            return None
+
+        etag = response.headers.get("ETag", "").strip().strip('"')
+        if etag.lower() != checksum:
+            logging.warning("QQ 机器人上传截图失败（ETag 校验失败）")
+            return None
+
+        image_url = self._post(
+            "/v2/media-images/complete", {"upload_id": upload_id, "md5": etag},
+            "url", "确认截图上传", headers=headers,
+        )
+        if not image_url:
+            return None
+        if not fullmatch(r"qqbot-media://image/v1/[A-Za-z0-9._~=-]+", image_url):
+            logging.warning("QQ 机器人确认截图上传失败（素材引用无效）")
+            return None
+        return image_url
 
     def _post(self, path, payload, result_key, action, headers=None):
         import requests
@@ -474,14 +605,12 @@ class QQBotProvider(NotificationProvider):
             result = {}
 
         code = result.get("code", 0)
-        value = result.get(result_key)
-        if (
-            200 <= response.status_code < 300
-            and code in (0, "0")
-            and isinstance(value, str)
-            and value.strip()
-        ):
-            return value
+        if 200 <= response.status_code < 300 and code in (0, "0") and result:
+            if result_key is None:
+                return result
+            value = result.get(result_key)
+            if isinstance(value, str) and value.strip():
+                return value
 
         logging.error(
             "QQ 机器人%s失败（HTTP %s，QQ 错误码 %s）",
@@ -1378,6 +1507,12 @@ BASE64_ICONS = {
 }
 
 
+def get_report_screenshot(result, screenshot_mode):
+    if screenshot_mode == 'all' or (screenshot_mode == 'failed_only' and not result['status']):
+        return result.get('screenshot')
+    return None
+
+
 def get_screenshot_html(screenshot_path):
     """
     将截图文件转换为 Base64 嵌入的 HTML img 标签
@@ -1536,7 +1671,7 @@ def generate_html_report(results, screenshot_mode='all'):
                     <span>重试: {res.get('retries', 0)}</span>
                 </div>
             </div>
-            {get_screenshot_html(res.get('screenshot')) if screenshot_mode == 'all' or (screenshot_mode == 'failed_only' and not res['status']) else ''}
+            {get_screenshot_html(get_report_screenshot(res, screenshot_mode))}
         </div>
         """
         
@@ -2166,14 +2301,18 @@ def run_all_accounts():
                 'summary_html':      generate_summary_report(notification_results, fmt='html'),
                 'summary_markdown':  generate_summary_report(notification_results, fmt='markdown'),
             }
-            
-            if qq_enabled:
-                context['summary_text'] = generate_summary_report(notification_results, fmt='text')
 
             # 记录各版本大小，便于调试
             for key, content in context.items():
                 byte_size = len(content.encode('utf-8'))
                 logger.info(f"内容版本 {key}: {byte_size} bytes ({byte_size/1024:.1f} KB)")
+
+            if qq_enabled:
+                context['qq_screenshots'] = [
+                    (result['username'], screenshot_path)
+                    for result in notification_results
+                    if (screenshot_path := get_report_screenshot(result, screenshot_mode))
+                ]
             
             title = f"雨云签到: {success_count}/{len(accounts)} 成功"
             notification_manager.send_all(title, context)
