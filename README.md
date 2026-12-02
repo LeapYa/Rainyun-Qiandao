@@ -18,7 +18,7 @@
 2. ✅ GitHub Actions —— 支持利用 GitHub Actions 免费资源进行每日自动签到，无需服务器
 3. ✅ 宝塔面板 (BT Panel) / Linux 特殊虚拟主机运行 —— 提供 `script/run_bt.sh` 脚本，无需配置环境
 4. ✅ 多账号支持 —— 支持配置无限个账号并发签到（使用 `|` 分隔），各账号随机浏览器指纹，并发执行
-5. ✅ 多通道通知 —— 支持 PushPlus、WXPusher、钉钉、邮件等多种通知方式
+5. ✅ 多通道通知 —— 支持 PushPlus、WXPusher、钉钉、QQ 开放平台机器人和邮件
 6. ✅ 代理 IP 池 —— 支持配置 HTTP 代理，防止因 IP 封锁导致的签到失败
 7. ✅ 智能截图 —— 签到成功/失败自动截图并压缩上传，不仅有图有真相，还节省流量
 8. ✅ 拦截自动代理 —— 动态探测 `app.rainyun.com` 可达性，被拦截时自动抓取国内免费代理绕过（无需手动配置，直连可达时优先直连，覆盖海外 Actions、海外/国内 VPS、Docker 等所有环境）
@@ -77,6 +77,10 @@ cp .env.example .env
 | `WXPUSHER_TOPIC_IDS`    | WXPusher 主题 ID，多个用`,` 分隔                       | 群发标识                       |
 | `DINGTALK_ACCESS_TOKEN` | 钉钉机器人 Access Token                                  | 限制约 2 万字                  |
 | `DINGTALK_SECRET`       | 钉钉机器人加签密钥                                       | 可选                           |
+| `QQ_BOT_APP_ID`         | QQ 开放平台机器人 AppID                                   | 启用 QQ 通知时必填              |
+| `QQ_BOT_CLIENT_SECRET`  | QQ 开放平台机器人 AppSecret（用于 API 的 ClientSecret）   | 启用 QQ 通知时必填              |
+| `QQ_BOT_GROUP_OPENID`   | QQ 群聊 OpenID                                            | 与单聊 OpenID 至少填一项       |
+| `QQ_BOT_USER_OPENID`    | QQ 单聊用户 OpenID                                        | 两项都填时同时发送             |
 | `SMTP_HOST`             | SMTP 服务器地址                                          | 如`smtp.qq.com`              |
 | `SMTP_PORT`             | SMTP 端口                                                | `465`(SSL) 或 `587`(TLS)   |
 | `SMTP_USER`             | SMTP 登录用户名                                          |                                |
@@ -84,6 +88,13 @@ cp .env.example .env
 | `SMTP_TO`               | 收件人邮箱                                               | 不填则默认发给第一个签到账号   |
 
 > **关于推送内容超长**：当推送内容超过渠道字符限制时，程序会自动降级：完整报告 → 无截图报告 → 精简摘要，**无需手动处理**。PushPlus 还会先按 10 万字（会员）尝试，失败后自动降级到 2 万字（实名）重试。
+
+##### QQ 开放平台机器人
+
+1. 在 QQ 开放平台创建机器人，从管理后台取得 AppID 和 AppSecret。 [QQ 开放平台](https://q.qq.com/)
+2. 通过机器人的 Webhook 或 WebSocket 事件获取接收方 OpenID。群聊通知需要先将机器人加到目标群，在群里 @ 机器人，从事件数据 `d.group_openid` 取值。单聊通知需要先与机器人建立好友关系并发送消息，从事件数据 `d.author.user_openid` 取值。 [群聊事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html) · [单聊事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/c2c_message_create.html)
+3. 如果机器人设置了 IP 白名单，将运行签到任务的公网出口 IPv4 加入白名单。使用 GitHub Actions 时，可选择具有固定出口的自托管运行器。 [QQ 开发基础设置](https://bot.q.qq.com/wiki/#_8-2-服务器-ip-白名单)
+4. 自建部署把以上变量填入 `.env`（直接运行脚本时，请将变量导入进程环境），GitHub Actions 则在仓库中添加同名 Secrets。签到结束后，机器人会主动发送纯文本摘要。接收端需要允许机器人主动发送。 [消息收发规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)
 
 #### ⚙️ 运行参数（可选）
 

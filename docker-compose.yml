@@ -40,6 +40,11 @@ services:
       # Push Message (DingTalk)
       - DINGTALK_ACCESS_TOKEN=${DINGTALK_ACCESS_TOKEN}
       - DINGTALK_SECRET=${DINGTALK_SECRET}
+      # Push Message (QQ Bot)
+      - QQ_BOT_APP_ID=${QQ_BOT_APP_ID:-}
+      - QQ_BOT_CLIENT_SECRET=${QQ_BOT_CLIENT_SECRET:-}
+      - QQ_BOT_GROUP_OPENID=${QQ_BOT_GROUP_OPENID:-}
+      - QQ_BOT_USER_OPENID=${QQ_BOT_USER_OPENID:-}
       # Push Message (Email)
       - SMTP_HOST=${SMTP_HOST}
       - SMTP_PORT=${SMTP_PORT}
@@ -99,6 +104,11 @@ services:
       # Push Message (DingTalk)
       - DINGTALK_ACCESS_TOKEN=${DINGTALK_ACCESS_TOKEN}
       - DINGTALK_SECRET=${DINGTALK_SECRET}
+      # Push Message (QQ Bot)
+      - QQ_BOT_APP_ID=${QQ_BOT_APP_ID:-}
+      - QQ_BOT_CLIENT_SECRET=${QQ_BOT_CLIENT_SECRET:-}
+      - QQ_BOT_GROUP_OPENID=${QQ_BOT_GROUP_OPENID:-}
+      - QQ_BOT_USER_OPENID=${QQ_BOT_USER_OPENID:-}
       # Push Message (Email)
       - SMTP_HOST=${SMTP_HOST}
       - SMTP_PORT=${SMTP_PORT}

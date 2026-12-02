@@ -407,6 +407,86 @@ class DingTalkProvider(NotificationProvider):
             logging.error(f"Error sending DingTalk notification: {e}")
             return False
 
+class QQBotProvider(NotificationProvider):
+    """QQ 开放平台机器人主动推送渠道"""
+    API_BASE = "https://api.bot.qq.com"
+    MAX_BYTES = 1_500  # 控制单条纯文本通知的长度
+
+    def __init__(self, app_id, client_secret, group_openid, user_openid):
+        self.app_id = app_id
+        self.client_secret = client_secret
+        self.targets = (
+            ("groups", group_openid, "发送群聊消息"),
+            ("users", user_openid, "发送单聊消息"),
+        )
+
+    def send(self, title, context):
+        from urllib.parse import quote
+
+        token = self._post(
+            "/app/getAppAccessToken",
+            {"appId": self.app_id, "clientSecret": self.client_secret},
+            "access_token",
+            "获取访问凭证",
+        )
+        if not token:
+            return False
+
+        content = self._safe_truncate(f"{title}\n\n{context['summary_text']}", self.MAX_BYTES)
+        headers = {"Authorization": f"QQBot {token}"}
+        success = True
+        for target_type, openid, action in self.targets:
+            if not openid:
+                continue
+            message_id = self._post(
+                f"/v2/{target_type}/{quote(openid, safe='')}/messages",
+                {"msg_type": 0, "content": content},
+                "id",
+                action,
+                headers=headers,
+            )
+            if message_id:
+                logging.info("QQ 机器人%s成功", action)
+            else:
+                success = False
+        return success
+
+    def _post(self, path, payload, result_key, action, headers=None):
+        import requests
+
+        try:
+            response = requests.post(
+                self.API_BASE + path, json=payload, headers=headers,
+                timeout=30, allow_redirects=False,
+            )
+        except requests.RequestException as error:
+            logging.error("QQ 机器人%s失败（%s）", action, type(error).__name__)
+            return None
+
+        try:
+            result = response.json()
+        except ValueError:
+            result = {}
+        if not isinstance(result, dict):
+            result = {}
+
+        code = result.get("code", 0)
+        value = result.get(result_key)
+        if (
+            200 <= response.status_code < 300
+            and code in (0, "0")
+            and isinstance(value, str)
+            and value.strip()
+        ):
+            return value
+
+        logging.error(
+            "QQ 机器人%s失败（HTTP %s，QQ 错误码 %s）",
+            action, response.status_code, code if isinstance(code, int) and code else "无",
+        )
+        return None
+
+
 class EmailProvider(NotificationProvider):
     """邮件推送渠道"""
     MAX_BYTES = 0  # 无限制
@@ -1511,7 +1591,7 @@ def generate_summary_report(results, fmt='html'):
     """
     生成极精简的摘要报告（兜底版本）
     :param results: 签到结果列表
-    :param fmt: 'html' 或 'markdown'
+    :param fmt: 'html'、'markdown' 或 'text'
     :return: 摘要内容字符串
     """
     now_str = now_local().strftime('%Y-%m-%d %H:%M:%S')
@@ -1542,28 +1622,32 @@ def generate_summary_report(results, fmt='html'):
         lines.append('<p style="font-size: 12px; color: #9ca3af;">Powered by Rainyun-Qiandao</p>')
         lines.append('</div>')
         return '\n'.join(lines)
+
+    plain_text = fmt == 'text'
+    if plain_text:
+        lines = [now_str, f'✅ 成功 {success_count} / ❌ 失败 {fail_count} / 共 {total_count}', '']
     else:
-        # Markdown 格式
-        lines = []
-        lines.append(f'> {now_str}')
-        lines.append(f'')
-        lines.append(f'**✅ 成功: {success_count}** / **❌ 失败: {fail_count}** / 共 {total_count}')
-        lines.append('---')
-        
-        for res in results:
-            icon = '✅' if res['status'] else '❌'
-            detail = ''
-            if res['status'] and res.get('points'):
-                detail = f" — {res['points']}积分"
-            elif not res['status']:
-                detail = f" — {res['msg']}"
-                if res.get('retries', 0) > 0:
-                    detail += f" (重试{res['retries']}次)"
-            lines.append(f'- {icon} {res["username"]}{detail}')
-        
-        lines.append('---')
-        lines.append('Powered by Rainyun-Qiandao')
-        return '\n'.join(lines)
+        lines = [
+            f'> {now_str}', '',
+            f'**✅ 成功: {success_count}** / **❌ 失败: {fail_count}** / 共 {total_count}',
+            '---',
+        ]
+
+    prefix = '' if plain_text else '- '
+    for res in results:
+        icon = '✅' if res['status'] else '❌'
+        detail = ''
+        if res['status'] and res.get('points'):
+            detail = f" — {res['points']}积分"
+        elif not res['status']:
+            detail = f" — {res['msg']}"
+            if res.get('retries', 0) > 0:
+                detail += f" (重试{res['retries']}次)"
+        lines.append(f'{prefix}{icon} {res["username"]}{detail}')
+
+    if not plain_text:
+        lines.extend(['---', 'Powered by Rainyun-Qiandao'])
+    return '\n'.join(lines)
 
 
 def send_pushplus_notification(token, title, content):
@@ -1996,6 +2080,20 @@ def run_all_accounts():
             logger.info("Configuring DingTalk provider...")
             notification_manager.add_provider(DingTalkProvider(dingtalk_token, dingtalk_secret))
             
+        # 注册 QQ 开放平台机器人
+        qq_app_id = os.getenv("QQ_BOT_APP_ID", "").strip()
+        qq_client_secret = os.getenv("QQ_BOT_CLIENT_SECRET", "").strip()
+        qq_group_openid = os.getenv("QQ_BOT_GROUP_OPENID", "").strip()
+        qq_user_openid = os.getenv("QQ_BOT_USER_OPENID", "").strip()
+        qq_enabled = bool(qq_app_id and qq_client_secret and (qq_group_openid or qq_user_openid))
+        if qq_enabled:
+            logger.info("Configuring QQ Bot provider...")
+            notification_manager.add_provider(
+                QQBotProvider(qq_app_id, qq_client_secret, qq_group_openid, qq_user_openid)
+            )
+        elif any((qq_app_id, qq_client_secret, qq_group_openid, qq_user_openid)):
+            logger.warning("QQ 机器人配置不完整，需要 AppID、ClientSecret 及至少一个接收方 OpenID")
+
         # 注册 Email
         smtp_host = os.getenv("SMTP_HOST")
         smtp_port = os.getenv("SMTP_PORT")
@@ -2026,7 +2124,7 @@ def run_all_accounts():
                 screenshot_mode = 'failed_only'
             logger.info(f"截图策略: {screenshot_mode}")
             
-            # 一次性生成 7 份内容，由各 Provider 按自身限制自动选择
+            # 生成各渠道所需的报告格式
             context = {
                 'html_email':        generate_html_report(final_results, screenshot_mode=screenshot_mode),
                 'html_full':         generate_html_report(final_results, screenshot_mode=screenshot_mode),
@@ -2037,6 +2135,9 @@ def run_all_accounts():
                 'summary_markdown':  generate_summary_report(final_results, fmt='markdown'),
             }
             
+            if qq_enabled:
+                context['summary_text'] = generate_summary_report(final_results, fmt='text')
+
             # 记录各版本大小，便于调试
             for key, content in context.items():
                 byte_size = len(content.encode('utf-8'))
