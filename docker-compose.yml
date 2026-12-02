@@ -1,5 +1,5 @@
 services:
-  # 启动约 1 分钟后执行首次签到，之后按设定时间每天执行
+  # 启动后立即签到，之后按设定时间每天执行
   rainyun-schedule:
     build: .
     init: true  # xvfb-run 需要接收 Xvfb 的就绪信号

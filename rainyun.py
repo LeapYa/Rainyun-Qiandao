@@ -3479,7 +3479,6 @@ def scheduled_checkin():
     
     # 显示下次执行时间
     logger.info("定时任务完成，查看下次执行安排...")
-    time.sleep(1)  # 给schedule时间更新
     
     # 手动计算下次执行时间，确保是未来时间
     schedule_time = os.getenv("SCHEDULE_TIME", "08:00")
@@ -3552,50 +3551,14 @@ if __name__ == "__main__":
         logger.info("程序将持续运行，按 Ctrl+C 退出")
         logger.info(f"当前应用时区: {get_app_timezone_name()}")
         
-        # 设置每日定时任务
-        schedule.every().day.at(schedule_time).do(scheduled_checkin)
-        
-        # 显示每日定时任务时间
-        tomorrow_schedule = now_local().replace(hour=int(schedule_time.split(':')[0]),
-                                               minute=int(schedule_time.split(':')[1]),
-                                               second=0, microsecond=0)
-        if tomorrow_schedule <= now_local():
-            tomorrow_schedule += timedelta(days=1)
-        logger.info(f"每日执行时间: {tomorrow_schedule.strftime('%Y-%m-%d %H:%M:%S')}")
-        
-        # 首次启动1分钟后执行一次
-        logger.info("首次启动，将在1分钟后执行首次签到任务")
-        first_run_time = now_local() + timedelta(minutes=1)
-        logger.info(f"首次执行时间: {first_run_time.strftime('%Y-%m-%d %H:%M:%S')}")
-        
-        # 持续运行检查定时任务
-        logger.info("调度器已启动，等待执行任务...")
-        first_run_done = False
+        daily_job = schedule.every().day.at(schedule_time).do(scheduled_checkin)
         
         try:
+            logger.info("启动后立即执行首次签到任务（所有账号）")
+            daily_job.run()
+
+            logger.info("调度器已启动，等待下一次签到...")
             while True:
-                current_time = now_local()
-                
-                # 检查是否到了首次执行时间
-                if not first_run_done and current_time >= first_run_time:
-                    logger.info("执行首次签到任务（所有账号）")
-                    success = run_all_accounts()
-                    if success:
-                        logger.info("首次签到任务执行成功！")
-                    else:
-                        logger.error("首次签到任务执行失败！")
-                    
-                    # 显示下次执行时间
-                    logger.info("首次任务完成，查看下次执行安排...")
-                    logger.info(f"✅ 程序将继续运行，下次执行时间: {tomorrow_schedule.strftime('%Y-%m-%d %H:%M:%S')}")
-                    time_diff = tomorrow_schedule - now_local()
-                    hours, remainder = divmod(time_diff.total_seconds(), 3600)
-                    minutes, _ = divmod(remainder, 60)
-                    logger.info(f"距离下次执行还有: {int(hours)}小时{int(minutes)}分钟")
-                    
-                    first_run_done = True  # 标记首次任务已完成
-                
-                # 检查每日定时任务
                 schedule.run_pending()
                 time.sleep(30)  # 每30秒检查一次
                 
