@@ -133,7 +133,7 @@ cp .env.example .env
 
 #### 模式一：使用Docker定时运行（推荐）
 
-适合长期部署，程序会持续运行，并在每天指定时间（默认08:00）自动执行签到。
+适合长期部署，程序会持续运行，并在每天指定时间（默认08:00）自动执行签到。镜像通过 `xvfb-run` 启动虚拟显示，供有头 Chrome 使用。
 
 ```bash
 # 启动定时服务
@@ -297,7 +297,7 @@ http://192.168.1.1:8080
 ### 2026-11-27 (v3.3)
 
 - 2026-11-27 起，雨云签到验证码切换为 Cap。Cap 的 instrumentation 会检测 Selenium 的 `cdc_` 标记、`navigator.webdriver` 与 stealth/指纹篡改，新增 `CLEAN_BROWSER`：关闭 automation 开关、跳过 stealth/指纹脚本、使用 Chrome 原生 UA、Xvfb 有头运行、清理 `cdc_` 标记
-- GitHub Actions 与 Docker 默认启用 `CLEAN_BROWSER`：Actions 通过 `xvfb-run` 提供有头环境，Docker 使用基础镜像自带的 Xvfb（`DISPLAY=:99`）
+- GitHub Actions 与 Docker 默认启用 `CLEAN_BROWSER`：Actions 通过 `xvfb-run` 提供有头环境，Docker 镜像通过 `xvfb-run` 启动 Xvfb
 - `CLEAN_BROWSER` 现已默认开启，无需设置；旧模式（headless + stealth + 指纹）无法通过 Cap，该变量降级为调试逃生口，仅对比测试时设 `false`
 - 感谢 @3259006402 在 [PR #4](https://github.com/LeapYa/Rainyun-Qiandao/pull/4) 贡献每日签到奖励选择功能
 - 新增 `DAILY_REWARD` 环境变量：每日签到奖励可选 `points`（500 积分，默认）或 `lottery`（抽奖券 × 1），不配置时行为与之前完全一致
@@ -440,7 +440,7 @@ v3.1 起不需要。仓库内置「同步上游仓库」workflow，每天北京�
 
 ### Q: 点了「500 积分」后一直停在弹窗 / 日志显示“等待签到完成中...”？
 
-雨云签到已改用 Cap 验证码，Cap 会检测 Selenium 的 `cdc_`、`navigator.webdriver` 以及 stealth/指纹篡改。`CLEAN_BROWSER` 默认开启（Docker 与 Actions 内置 Xvfb 有头环境），无需设置；VPS/青龙等无桌面 Linux 只需用 `xvfb-run` 运行。旧模式（headless + stealth + 指纹）已无法通过 Cap，该变量仅在调试对比时设为 `false`。
+雨云签到已改用 Cap 验证码，Cap 会检测 Selenium 的 `cdc_`、`navigator.webdriver` 以及 stealth/指纹篡改。`CLEAN_BROWSER` 默认开启（Docker 与 Actions 用 `xvfb-run` 启动虚拟显示），无需设置；VPS/青龙等无桌面 Linux 只需用 `xvfb-run` 运行。旧模式（headless + stealth + 指纹）已无法通过 Cap，该变量仅在调试对比时设为 `false`。
 
 ## 致谢
 
