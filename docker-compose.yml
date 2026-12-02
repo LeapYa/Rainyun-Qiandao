@@ -21,6 +21,7 @@ services:
   # 单次运行模式（测试用）
   rainyun-once:
     build: .
+    init: true  # xvfb-run 需要接收 Xvfb 的就绪信号
     container_name: rainyun-once
     logging:
       driver: "json-file"
@@ -84,6 +85,7 @@ services:
   # 定时运行模式（推荐）- 首次启动1分钟后执行，然后每天8点执行
   rainyun-schedule:
     build: .
+    init: true  # xvfb-run 需要接收 Xvfb 的就绪信号
     container_name: rainyun-schedule
     restart: unless-stopped
     logging:
