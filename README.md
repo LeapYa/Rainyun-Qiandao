@@ -100,7 +100,7 @@ cp .env.example .env
 
 | 变量名                  | 说明                             | 默认值    |
 | ----------------------- | -------------------------------- | --------- |
-| `SCHEDULE_TIME`       | 定时执行时间（仅 schedule 模式） | `08:00` |
+| `SCHEDULE_TIME`       | 内置调度器每日签到时间           | `08:00` |
 | `DEBUG`               | 开启调试日志                     | `false` |
 | `MAX_DELAY`           | 多账号错峰启动最大随机延时（秒） | `15`    |
 | `MAX_WORKERS`         | 最大并发线程数（内存小的 VPS 建议 `1`；Docker compose 默认 `1`） | `3`     |
@@ -127,38 +127,24 @@ cp .env.example .env
 
 </details>
 
-### 3. 启动服务（选择一种模式）
+### 3. 部署与运行
 
-根据你的不同场景和使用需求，从以下三种模式中**选择一种**运行
+#### 使用 Docker 部署（推荐）
 
-#### 模式一：使用Docker定时运行（推荐）
-
-适合长期部署，程序会持续运行，并在每天指定时间（默认08:00）自动执行签到。镜像通过 `xvfb-run` 启动虚拟显示，供有头 Chrome 使用。
+服务启动约 1 分钟后会执行首次签到，可在日志中查看结果。服务会持续运行，并在每天指定时间（默认 08:00）自动签到。镜像通过 `xvfb-run` 启动虚拟显示，供有头 Chrome 使用。
 
 ```bash
 # 启动定时服务
-sudo docker compose up -d rainyun-schedule
+sudo docker compose up -d
 
 # 查看实时日志
-sudo docker compose logs -f rainyun-schedule
+sudo docker compose logs -f
 
 # 停止服务
 sudo docker compose down
 ```
 
-#### 模式二：使用Docker单次运行
-
-适合测试账号配置是否正确，或者临时手动执行一次签到。运行结束后容器会自动退出。
-
-```bash
-# 立即执行一次签到（前台运行，可看到实时日志）
-sudo docker compose --profile once up rainyun-once
-
-# 或者后台运行
-sudo docker compose --profile once up -d rainyun-once
-```
-
-#### 模式三：在宝塔面板 (BT Panel) / Linux 虚拟主机运行
+#### 在宝塔面板 (BT Panel) / Linux 虚拟主机运行
 
 适用于不方便使用 Docker，希望直接在 Linux 服务器（如宝塔面板环境）上运行本工具的用户，如果需要再虚拟主机上运行，请确保您的虚拟主机支持 Python 3.8+ 和 Chromium 浏览器，或者购买和使用**特殊虚拟主机**（任意使用所有函数/完全ROOT权限的虚拟主机）。
 
