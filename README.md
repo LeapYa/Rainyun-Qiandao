@@ -97,7 +97,7 @@ cp .env.example .env
 3. 如果机器人设置了 IP 白名单，将运行签到任务的公网出口 IPv4 加入白名单。使用 GitHub Actions 时，可选择具有固定出口的自托管运行器。 [QQ 开发基础设置](https://bot.q.qq.com/wiki/#_8-2-服务器-ip-白名单)
 4. 自建部署把以上变量填入 `.env`（直接运行脚本时，请将变量导入进程环境），GitHub Actions 则在仓库中添加同名 Secrets。签到结束后，机器人会主动发送 Markdown 签到报告，内容过长时会改发精简报告或摘要。接收端需要允许机器人主动发送。 [消息收发规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html) · [Markdown 消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)
 
-QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一条报告。默认仅附上失败账号的截图。素材库每个机器人最多存放 100 张图片。上传失败或消息长度不足时，报告会省略对应截图。 [QQ 素材管理](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)
+QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一条报告。默认仅附上失败账号的截图。上传失败或消息长度不足时，报告会省略对应截图。发送结束后，程序会清理本次上传的素材以释放配额，已发送的截图仍可查看。 [QQ 素材管理](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)
 
 #### ⚙️ 运行参数（可选）
 

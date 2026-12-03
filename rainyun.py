@@ -425,7 +425,7 @@ class QQBotProvider(NotificationProvider):
             ("users", user_openid, "发送单聊消息"),
         )
 
-    def _screenshot_markdown(self, screenshots, byte_budget, headers):
+    def _screenshot_markdown(self, screenshots, byte_budget, headers, uploaded_image_ids):
         heading = "\n\n### 签到截图"
         remaining_bytes = byte_budget - len(heading.encode('utf-8'))
         images = []
@@ -436,7 +436,11 @@ class QQBotProvider(NotificationProvider):
             if remaining_bytes < minimum_bytes:
                 continue
 
-            url = self._upload_screenshot(screenshot_path, headers)
+            upload = self._upload_screenshot(screenshot_path, headers)
+            if not upload:
+                continue
+            image_id, url = upload
+            uploaded_image_ids.add(image_id)
             if not url:
                 continue
 
@@ -473,30 +477,37 @@ class QQBotProvider(NotificationProvider):
             (len(report.encode('utf-8')) for report in reports.values()),
             default=self.MAX_BYTES,
         )
-        screenshots = self._screenshot_markdown(
-            context.get('qq_screenshots', ()), self.MAX_BYTES - shortest_report_size, headers,
-        )
-        if screenshots:
-            reports = {key: report + screenshots for key, report in reports.items()}
-        content = self.select_content(reports)
-        success = True
-        for target_type, openid, action in self.targets:
-            if not openid:
-                continue
-            message_id = self._post(
-                f"/v2/{target_type}/{quote(openid, safe='')}/messages",
-                {"msg_type": 2, "markdown": {"content": content}},
-                "id",
-                action,
-                headers=headers,
+        uploaded_image_ids = set()
+        try:
+            screenshots = self._screenshot_markdown(
+                context.get('qq_screenshots', ()), self.MAX_BYTES - shortest_report_size,
+                headers, uploaded_image_ids,
             )
-            if message_id:
-                logging.info("QQ 机器人%s成功", action)
-            else:
-                success = False
-        return success
+            if screenshots:
+                reports = {key: report + screenshots for key, report in reports.items()}
+            content = self.select_content(reports)
+            success = True
+            for target_type, openid, action in self.targets:
+                if not openid:
+                    continue
+                message_id = self._post(
+                    f"/v2/{target_type}/{quote(openid, safe='')}/messages",
+                    {"msg_type": 2, "markdown": {"content": content}},
+                    "id",
+                    action,
+                    headers=headers,
+                )
+                if message_id:
+                    logging.info("QQ 机器人%s成功", action)
+                else:
+                    success = False
+            return success
+        finally:
+            # QQ 会在发送时转存图片，清理素材不会影响已发送的消息。
+            for image_id in uploaded_image_ids:
+                self._delete_screenshot(image_id, headers)
 
-    def _upload_screenshot(self, screenshot_path, headers) -> "str | None":
+    def _upload_screenshot(self, screenshot_path, headers) -> "tuple[str, str | None] | None":
         from hashlib import md5, sha1
         from pathlib import Path
         from re import fullmatch
@@ -574,16 +585,38 @@ class QQBotProvider(NotificationProvider):
             logging.warning("QQ 机器人上传截图失败（ETag 校验失败）")
             return None
 
-        image_url = self._post(
+        material = self._post(
             "/v2/media-images/complete", {"upload_id": upload_id, "md5": etag},
-            "url", "确认截图上传", headers=headers,
+            None, "确认截图上传", headers=headers,
         )
-        if not image_url:
+        if not material:
             return None
-        if not fullmatch(r"qqbot-media://image/v1/[A-Za-z0-9._~=-]+", image_url):
+        image_id = material.get("image_id")
+        if not isinstance(image_id, str) or not image_id.strip() or image_id in (".", ".."):
+            logging.warning("QQ 机器人确认截图上传失败（缺少有效素材 ID）")
+            return None
+        image_url = material.get("url")
+        if not isinstance(image_url, str) or not fullmatch(r"qqbot-media://image/v1/[A-Za-z0-9._~=-]+", image_url):
             logging.warning("QQ 机器人确认截图上传失败（素材引用无效）")
-            return None
-        return image_url
+            return image_id, None
+        return image_id, image_url
+
+    def _delete_screenshot(self, image_id, headers):
+        from urllib.parse import quote
+
+        import requests
+
+        try:
+            response = requests.delete(
+                f"{self.API_BASE}/v2/media-images/{quote(image_id, safe='')}/delete",
+                headers=headers, timeout=30, allow_redirects=False,
+            )
+        except (UnicodeError, requests.RequestException) as error:
+            logging.warning("QQ 机器人清理截图素材失败（%s）", type(error).__name__)
+            return
+
+        if not 200 <= response.status_code < 300:
+            logging.warning("QQ 机器人清理截图素材失败（HTTP %s）", response.status_code)
 
     def _post(self, path, payload, result_key, action, headers=None):
         import requests
