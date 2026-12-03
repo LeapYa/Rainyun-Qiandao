@@ -7,11 +7,15 @@ import schedule
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from html import escape as escape_html
+from string import punctuation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
+MARKDOWN_ESCAPES = str.maketrans({char: f"\\{char}" for char in punctuation})
+MARKDOWN_REPORT_KEYS = ('markdown_full', 'markdown_lite', 'summary_markdown')
 
 
 def get_app_timezone_name():
@@ -353,7 +357,7 @@ class WXPusherProvider(NotificationProvider):
 class DingTalkProvider(NotificationProvider):
     """钉钉机器人推送渠道"""
     MAX_BYTES = 18_000     # ~2 万字限额（预留 10% 安全余量）
-    CONTENT_KEYS = ['markdown_full', 'markdown_lite', 'summary_markdown']
+    CONTENT_KEYS = MARKDOWN_REPORT_KEYS
 
     def __init__(self, access_token, secret=None):
         self.access_token = access_token
@@ -406,6 +410,247 @@ class DingTalkProvider(NotificationProvider):
         except Exception as e:
             logging.error(f"Error sending DingTalk notification: {e}")
             return False
+
+class QQBotProvider(NotificationProvider):
+    """QQ 开放平台机器人主动推送渠道"""
+    API_BASE = "https://api.bot.qq.com"
+    MAX_BYTES = 1_500  # 控制单条 Markdown 通知的长度
+    CONTENT_KEYS = MARKDOWN_REPORT_KEYS
+
+    def __init__(self, app_id, client_secret, group_openid, user_openid):
+        self.app_id = app_id
+        self.client_secret = client_secret
+        self.targets = (
+            ("groups", group_openid, "发送群聊消息"),
+            ("users", user_openid, "发送单聊消息"),
+        )
+
+    def _screenshot_markdown(self, screenshots, byte_budget, headers, uploaded_image_ids):
+        heading = "\n\n### 签到截图"
+        remaining_bytes = byte_budget - len(heading.encode('utf-8'))
+        images = []
+        for display_name, screenshot_path in screenshots:
+            label = display_name.translate(MARKDOWN_ESCAPES)
+            prefix = f"\n\n![{label}]("
+            minimum_bytes = len((prefix + "qqbot-media://image/v1/x)").encode('utf-8'))
+            if remaining_bytes < minimum_bytes:
+                continue
+
+            upload = self._upload_screenshot(screenshot_path, headers)
+            if not upload:
+                continue
+            image_id, url = upload
+            uploaded_image_ids.add(image_id)
+            if not url:
+                continue
+
+            image = f"{prefix}{url})"
+            image_bytes = len(image.encode('utf-8'))
+            if image_bytes > remaining_bytes:
+                logging.info("QQ 机器人通知长度不足，省略超限截图")
+                break
+            images.append(image)
+            remaining_bytes -= image_bytes
+
+        return heading + ''.join(images) if images else ''
+
+    def send(self, title, context):
+        from urllib.parse import quote
+
+        token = self._post(
+            "/app/getAppAccessToken",
+            {"appId": self.app_id, "clientSecret": self.client_secret},
+            "access_token",
+            "获取访问凭证",
+        )
+        if not token:
+            return False
+
+        headers = {"Authorization": f"QQBot {token}"}
+        heading = f"## {title}\n\n"
+        reports = {
+            key: heading + context[key]
+            for key in self.CONTENT_KEYS
+            if context.get(key)
+        }
+        shortest_report_size = min(
+            (len(report.encode('utf-8')) for report in reports.values()),
+            default=self.MAX_BYTES,
+        )
+        uploaded_image_ids = set()
+        try:
+            screenshots = self._screenshot_markdown(
+                context.get('qq_screenshots', ()), self.MAX_BYTES - shortest_report_size,
+                headers, uploaded_image_ids,
+            )
+            if screenshots:
+                reports = {key: report + screenshots for key, report in reports.items()}
+            content = self.select_content(reports)
+            success = True
+            for target_type, openid, action in self.targets:
+                if not openid:
+                    continue
+                message_id = self._post(
+                    f"/v2/{target_type}/{quote(openid, safe='')}/messages",
+                    {"msg_type": 2, "markdown": {"content": content}},
+                    "id",
+                    action,
+                    headers=headers,
+                )
+                if message_id:
+                    logging.info("QQ 机器人%s成功", action)
+                else:
+                    success = False
+            return success
+        finally:
+            # QQ 会在发送时转存图片，清理素材不会影响已发送的消息。
+            for image_id in uploaded_image_ids:
+                self._delete_screenshot(image_id, headers)
+
+    def _upload_screenshot(self, screenshot_path, headers) -> "tuple[str, str | None] | None":
+        from hashlib import md5, sha1
+        from pathlib import Path
+        from re import fullmatch
+        from urllib.parse import urlsplit
+
+        import requests
+
+        max_bytes = 10_000_000
+        content_types = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".gif": "image/gif",
+            ".webp": "image/webp",
+        }
+        try:
+            path = Path(screenshot_path)
+            extension = path.suffix.lower()
+            content_type = content_types.get(extension)
+            if not content_type:
+                logging.warning("QQ 机器人跳过截图（图片格式不支持）")
+                return None
+            with path.open("rb") as image_file:
+                image_bytes = image_file.read(max_bytes + 1)
+        except (OSError, TypeError, ValueError) as error:
+            logging.warning("QQ 机器人读取截图失败（%s）", type(error).__name__)
+            return None
+
+        if not 0 < len(image_bytes) <= max_bytes:
+            logging.warning("QQ 机器人跳过截图（图片为空或超过大小上限）")
+            return None
+
+        checksum = md5(image_bytes, usedforsecurity=False).hexdigest()
+        upload = self._post(
+            "/v2/media-images/prepare",
+            {
+                "file_name": f"screenshot{extension}",
+                "file_size": len(image_bytes),
+                "content_type": content_type,
+                "md5": checksum,
+                "sha1": sha1(image_bytes, usedforsecurity=False).hexdigest(),
+            },
+            None,
+            "申请截图上传",
+            headers=headers,
+        )
+        if not upload:
+            return None
+
+        upload_id = upload.get("upload_id")
+        upload_url = upload.get("presigned_url")
+        if not isinstance(upload_id, str) or not upload_id.strip() or not isinstance(upload_url, str):
+            logging.warning("QQ 机器人申请截图上传失败（响应缺少上传信息）")
+            return None
+
+        try:
+            target = urlsplit(upload_url)
+            if target.scheme != "https" or not target.hostname or target.username is not None:
+                logging.warning("QQ 机器人跳过截图（预签名地址无效）")
+                return None
+            response = requests.put(
+                upload_url, data=image_bytes, headers={"Content-Type": content_type},
+                timeout=30, allow_redirects=False,
+            )
+        except (ValueError, requests.RequestException) as error:
+            logging.warning("QQ 机器人上传截图失败（%s）", type(error).__name__)
+            return None
+
+        if not 200 <= response.status_code < 300:
+            logging.warning("QQ 机器人上传截图失败（HTTP %s）", response.status_code)
+            return None
+
+        etag = response.headers.get("ETag", "").strip().strip('"')
+        if etag.lower() != checksum:
+            logging.warning("QQ 机器人上传截图失败（ETag 校验失败）")
+            return None
+
+        material = self._post(
+            "/v2/media-images/complete", {"upload_id": upload_id, "md5": etag},
+            None, "确认截图上传", headers=headers,
+        )
+        if not material:
+            return None
+        image_id = material.get("image_id")
+        if not isinstance(image_id, str) or not image_id.strip() or image_id in (".", ".."):
+            logging.warning("QQ 机器人确认截图上传失败（缺少有效素材 ID）")
+            return None
+        image_url = material.get("url")
+        if not isinstance(image_url, str) or not fullmatch(r"qqbot-media://image/v1/[A-Za-z0-9._~=-]+", image_url):
+            logging.warning("QQ 机器人确认截图上传失败（素材引用无效）")
+            return image_id, None
+        return image_id, image_url
+
+    def _delete_screenshot(self, image_id, headers):
+        from urllib.parse import quote
+
+        import requests
+
+        try:
+            response = requests.delete(
+                f"{self.API_BASE}/v2/media-images/{quote(image_id, safe='')}/delete",
+                headers=headers, timeout=30, allow_redirects=False,
+            )
+        except (UnicodeError, requests.RequestException) as error:
+            logging.warning("QQ 机器人清理截图素材失败（%s）", type(error).__name__)
+            return
+
+        if not 200 <= response.status_code < 300:
+            logging.warning("QQ 机器人清理截图素材失败（HTTP %s）", response.status_code)
+
+    def _post(self, path, payload, result_key, action, headers=None):
+        import requests
+
+        try:
+            response = requests.post(
+                self.API_BASE + path, json=payload, headers=headers,
+                timeout=30, allow_redirects=False,
+            )
+        except requests.RequestException as error:
+            logging.error("QQ 机器人%s失败（%s）", action, type(error).__name__)
+            return None
+
+        try:
+            result = response.json()
+        except ValueError:
+            result = {}
+        if not isinstance(result, dict):
+            result = {}
+
+        code = result.get("code", 0)
+        if 200 <= response.status_code < 300 and code in (0, "0") and result:
+            if result_key is None:
+                return result
+            value = result.get(result_key)
+            if isinstance(value, str) and value.strip():
+                return value
+
+        logging.error(
+            "QQ 机器人%s失败（HTTP %s，QQ 错误码 %s）",
+            action, response.status_code, code if isinstance(code, int) and code else "无",
+        )
+        return None
+
 
 class EmailProvider(NotificationProvider):
     """邮件推送渠道"""
@@ -1295,6 +1540,12 @@ BASE64_ICONS = {
 }
 
 
+def get_report_screenshot(result, screenshot_mode):
+    if screenshot_mode == 'all' or (screenshot_mode == 'failed_only' and not result['status']):
+        return result.get('screenshot')
+    return None
+
+
 def get_screenshot_html(screenshot_path):
     """
     将截图文件转换为 Base64 嵌入的 HTML img 标签
@@ -1436,7 +1687,7 @@ def generate_html_report(results, screenshot_mode='all'):
             <!-- 上半部分：用户信息 + 状态徽标 -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                 <div class="row-item" style="font-weight: 600; font-size: 15px;">
-                    <span>{res['username']}</span>
+                    <span>{escape_html(res['username'])}</span>
                 </div>
                 <span style="background-color: {status_bg}; color: {status_color}; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600;">
                     {'签到成功' if res['status'] else '签到失败'}
@@ -1453,7 +1704,7 @@ def generate_html_report(results, screenshot_mode='all'):
                     <span>重试: {res.get('retries', 0)}</span>
                 </div>
             </div>
-            {get_screenshot_html(res.get('screenshot')) if screenshot_mode == 'all' or (screenshot_mode == 'failed_only' and not res['status']) else ''}
+            {get_screenshot_html(get_report_screenshot(res, screenshot_mode))}
         </div>
         """
         
@@ -1483,14 +1734,15 @@ def generate_markdown_report(results, compact=False):
     
     for res in results:
         status_icon = "✅" if res['status'] else "❌"
+        display_name = res['username'].translate(MARKDOWN_ESCAPES)
         
         if compact and res['status']:
             # 精简模式：成功账号一行搞定
             points_str = f" | {res['points']}积分" if res.get('points') else ""
-            md += f"- {status_icon} {res['username']}{points_str}\n"
+            md += f"- {status_icon} {display_name}{points_str}\n"
         else:
             # 完整模式 或 失败账号
-            md += f"### {status_icon} {res['username']}\n"
+            md += f"### {status_icon} {display_name}\n"
             
             if res.get('points'):
                 points = res['points']
@@ -1511,7 +1763,7 @@ def generate_summary_report(results, fmt='html'):
     """
     生成极精简的摘要报告（兜底版本）
     :param results: 签到结果列表
-    :param fmt: 'html' 或 'markdown'
+    :param fmt: 'html'、'markdown' 或 'text'
     :return: 摘要内容字符串
     """
     now_str = now_local().strftime('%Y-%m-%d %H:%M:%S')
@@ -1536,34 +1788,39 @@ def generate_summary_report(results, fmt='html'):
                 detail = f" — {res['msg']}"
                 if res.get('retries', 0) > 0:
                     detail += f" (重试{res['retries']}次)"
-            lines.append(f'<p>{icon} {res["username"]}{detail}</p>')
+            lines.append(f'<p>{icon} {escape_html(res["username"])}{detail}</p>')
         
         lines.append('<hr>')
         lines.append('<p style="font-size: 12px; color: #9ca3af;">Powered by Rainyun-Qiandao</p>')
         lines.append('</div>')
         return '\n'.join(lines)
+
+    plain_text = fmt == 'text'
+    if plain_text:
+        lines = [now_str, f'✅ 成功 {success_count} / ❌ 失败 {fail_count} / 共 {total_count}', '']
     else:
-        # Markdown 格式
-        lines = []
-        lines.append(f'> {now_str}')
-        lines.append(f'')
-        lines.append(f'**✅ 成功: {success_count}** / **❌ 失败: {fail_count}** / 共 {total_count}')
-        lines.append('---')
-        
-        for res in results:
-            icon = '✅' if res['status'] else '❌'
-            detail = ''
-            if res['status'] and res.get('points'):
-                detail = f" — {res['points']}积分"
-            elif not res['status']:
-                detail = f" — {res['msg']}"
-                if res.get('retries', 0) > 0:
-                    detail += f" (重试{res['retries']}次)"
-            lines.append(f'- {icon} {res["username"]}{detail}')
-        
-        lines.append('---')
-        lines.append('Powered by Rainyun-Qiandao')
-        return '\n'.join(lines)
+        lines = [
+            f'> {now_str}', '',
+            f'**✅ 成功: {success_count}** / **❌ 失败: {fail_count}** / 共 {total_count}',
+            '---',
+        ]
+
+    prefix = '' if plain_text else '- '
+    for res in results:
+        icon = '✅' if res['status'] else '❌'
+        detail = ''
+        if res['status'] and res.get('points'):
+            detail = f" — {res['points']}积分"
+        elif not res['status']:
+            detail = f" — {res['msg']}"
+            if res.get('retries', 0) > 0:
+                detail += f" (重试{res['retries']}次)"
+        display_name = res['username'] if plain_text else res['username'].translate(MARKDOWN_ESCAPES)
+        lines.append(f'{prefix}{icon} {display_name}{detail}')
+
+    if not plain_text:
+        lines.extend(['---', 'Powered by Rainyun-Qiandao'])
+    return '\n'.join(lines)
 
 
 def send_pushplus_notification(token, title, content):
@@ -1818,10 +2075,22 @@ def cleanup_old_screenshots(screenshot_dir, days=7):
 
 
 
+def mask_notification_account(username):
+    """保留账号两端的少量字符，同时隐藏至少一个字符。"""
+    visible_chars = min(3, (len(username) - 1) // 2)
+    if visible_chars <= 0:
+        return "***"
+    return f"{username[:visible_chars]}***{username[-visible_chars:]}"
+
+
 def parse_accounts():
-    """解析多账号配置"""
+    """解析账号凭据及对应的通知备注。"""
     usernames = os.getenv("RAINYUN_USERNAME", "").split("|")
     passwords = os.getenv("RAINYUN_PASSWORD", "").split("|")
+    configured_labels = [
+        " ".join(label.splitlines()).strip()
+        for label in os.getenv("RAINYUN_ACCOUNT_LABELS", "").split("|")
+    ]
     
     # 确保用户名和密码数量匹配
     if len(usernames) != len(passwords):
@@ -1830,21 +2099,28 @@ def parse_accounts():
         usernames = usernames[:min_len]
         passwords = passwords[:min_len]
     
-    # 过滤空值
-    accounts = [(u.strip(), p.strip()) for u, p in zip(usernames, passwords) if u.strip() and p.strip()]
+    # 跳过空凭据，备注仍按原配置位置匹配
+    accounts = []
+    account_labels = []
+    for index, (username, password) in enumerate(zip(usernames, passwords)):
+        username, password = username.strip(), password.strip()
+        if username and password:
+            accounts.append((username, password))
+            account_labels.append(configured_labels[index] if index < len(configured_labels) else "")
     
     if not accounts:
         # 如果没有多账号配置，使用单账号兼容模式
         single_user = os.getenv("RAINYUN_USERNAME", "username")
         single_pwd = os.getenv("RAINYUN_PASSWORD", "password")
         accounts = [(single_user, single_pwd)]
+        account_labels = [configured_labels[0]]
     
     logger.info(f"检测到 {len(accounts)} 个账号")
     for i, (username, _) in enumerate(accounts, 1):
         masked_user = f"{username[:3]}***{username[-3:] if len(username) > 6 else username}"
         logger.info(f"账号 {i}: {masked_user}")
     
-    return accounts
+    return accounts, account_labels
 
 
 def run_all_accounts():
@@ -1858,7 +2134,7 @@ def run_all_accounts():
     max_workers = int(os.getenv("MAX_WORKERS", "3"))
     stagger_delay = int(os.getenv("MAX_DELAY", "15"))  # 账号间错开启动时间（秒）
     
-    accounts = parse_accounts()
+    accounts, account_labels = parse_accounts()
     results = {}
     
     # 初始化每个账号的结果
@@ -1996,6 +2272,20 @@ def run_all_accounts():
             logger.info("Configuring DingTalk provider...")
             notification_manager.add_provider(DingTalkProvider(dingtalk_token, dingtalk_secret))
             
+        # 注册 QQ 开放平台机器人
+        qq_app_id = os.getenv("QQ_BOT_APP_ID", "").strip()
+        qq_client_secret = os.getenv("QQ_BOT_CLIENT_SECRET", "").strip()
+        qq_group_openid = os.getenv("QQ_BOT_GROUP_OPENID", "").strip()
+        qq_user_openid = os.getenv("QQ_BOT_USER_OPENID", "").strip()
+        qq_enabled = bool(qq_app_id and qq_client_secret and (qq_group_openid or qq_user_openid))
+        if qq_enabled:
+            logger.info("Configuring QQ Bot provider...")
+            notification_manager.add_provider(
+                QQBotProvider(qq_app_id, qq_client_secret, qq_group_openid, qq_user_openid)
+            )
+        elif any((qq_app_id, qq_client_secret, qq_group_openid, qq_user_openid)):
+            logger.warning("QQ 机器人配置不完整，需要 AppID、ClientSecret 及至少一个接收方 OpenID")
+
         # 注册 Email
         smtp_host = os.getenv("SMTP_HOST")
         smtp_port = os.getenv("SMTP_PORT")
@@ -2026,21 +2316,36 @@ def run_all_accounts():
                 screenshot_mode = 'failed_only'
             logger.info(f"截图策略: {screenshot_mode}")
             
-            # 一次性生成 7 份内容，由各 Provider 按自身限制自动选择
+            notification_results = [
+                {
+                    **(result or {'status': False, 'msg': '签到任务执行异常'}),
+                    'username': label or mask_notification_account(username),
+                }
+                for (username, _), result, label in zip(accounts, final_results, account_labels)
+            ]
+
+            # 生成各渠道所需的报告格式
             context = {
-                'html_email':        generate_html_report(final_results, screenshot_mode=screenshot_mode),
-                'html_full':         generate_html_report(final_results, screenshot_mode=screenshot_mode),
-                'html_lite':         generate_html_report(final_results, screenshot_mode='none'),
-                'markdown_full':     generate_markdown_report(final_results, compact=False),
-                'markdown_lite':     generate_markdown_report(final_results, compact=True),
-                'summary_html':      generate_summary_report(final_results, fmt='html'),
-                'summary_markdown':  generate_summary_report(final_results, fmt='markdown'),
+                'html_email':        generate_html_report(notification_results, screenshot_mode=screenshot_mode),
+                'html_full':         generate_html_report(notification_results, screenshot_mode=screenshot_mode),
+                'html_lite':         generate_html_report(notification_results, screenshot_mode='none'),
+                'markdown_full':     generate_markdown_report(notification_results, compact=False),
+                'markdown_lite':     generate_markdown_report(notification_results, compact=True),
+                'summary_html':      generate_summary_report(notification_results, fmt='html'),
+                'summary_markdown':  generate_summary_report(notification_results, fmt='markdown'),
             }
-            
+
             # 记录各版本大小，便于调试
             for key, content in context.items():
                 byte_size = len(content.encode('utf-8'))
                 logger.info(f"内容版本 {key}: {byte_size} bytes ({byte_size/1024:.1f} KB)")
+
+            if qq_enabled:
+                context['qq_screenshots'] = [
+                    (result['username'], screenshot_path)
+                    for result in notification_results
+                    if (screenshot_path := get_report_screenshot(result, screenshot_mode))
+                ]
             
             title = f"雨云签到: {success_count}/{len(accounts)} 成功"
             notification_manager.send_all(title, context)
@@ -3346,7 +3651,6 @@ def scheduled_checkin():
     
     # 显示下次执行时间
     logger.info("定时任务完成，查看下次执行安排...")
-    time.sleep(1)  # 给schedule时间更新
     
     # 手动计算下次执行时间，确保是未来时间
     schedule_time = os.getenv("SCHEDULE_TIME", "08:00")
@@ -3419,50 +3723,14 @@ if __name__ == "__main__":
         logger.info("程序将持续运行，按 Ctrl+C 退出")
         logger.info(f"当前应用时区: {get_app_timezone_name()}")
         
-        # 设置每日定时任务
-        schedule.every().day.at(schedule_time).do(scheduled_checkin)
-        
-        # 显示每日定时任务时间
-        tomorrow_schedule = now_local().replace(hour=int(schedule_time.split(':')[0]),
-                                               minute=int(schedule_time.split(':')[1]),
-                                               second=0, microsecond=0)
-        if tomorrow_schedule <= now_local():
-            tomorrow_schedule += timedelta(days=1)
-        logger.info(f"每日执行时间: {tomorrow_schedule.strftime('%Y-%m-%d %H:%M:%S')}")
-        
-        # 首次启动1分钟后执行一次
-        logger.info("首次启动，将在1分钟后执行首次签到任务")
-        first_run_time = now_local() + timedelta(minutes=1)
-        logger.info(f"首次执行时间: {first_run_time.strftime('%Y-%m-%d %H:%M:%S')}")
-        
-        # 持续运行检查定时任务
-        logger.info("调度器已启动，等待执行任务...")
-        first_run_done = False
+        daily_job = schedule.every().day.at(schedule_time).do(scheduled_checkin)
         
         try:
+            logger.info("启动后立即执行首次签到任务（所有账号）")
+            daily_job.run()
+
+            logger.info("调度器已启动，等待下一次签到...")
             while True:
-                current_time = now_local()
-                
-                # 检查是否到了首次执行时间
-                if not first_run_done and current_time >= first_run_time:
-                    logger.info("执行首次签到任务（所有账号）")
-                    success = run_all_accounts()
-                    if success:
-                        logger.info("首次签到任务执行成功！")
-                    else:
-                        logger.error("首次签到任务执行失败！")
-                    
-                    # 显示下次执行时间
-                    logger.info("首次任务完成，查看下次执行安排...")
-                    logger.info(f"✅ 程序将继续运行，下次执行时间: {tomorrow_schedule.strftime('%Y-%m-%d %H:%M:%S')}")
-                    time_diff = tomorrow_schedule - now_local()
-                    hours, remainder = divmod(time_diff.total_seconds(), 3600)
-                    minutes, _ = divmod(remainder, 60)
-                    logger.info(f"距离下次执行还有: {int(hours)}小时{int(minutes)}分钟")
-                    
-                    first_run_done = True  # 标记首次任务已完成
-                
-                # 检查每日定时任务
                 schedule.run_pending()
                 time.sleep(30)  # 每30秒检查一次
                 

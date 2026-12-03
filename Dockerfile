@@ -44,8 +44,8 @@ RUN set -eux; \
     fi; \
     apt-get update
 
-# 安装 Python 和 pip
-RUN apt-get install -y python3 python3-pip tzdata && \
+# 安装 Python、pip 和虚拟显示所需的工具
+RUN apt-get install -y python3 python3-pip tzdata xvfb xauth && \
     rm -rf /var/lib/apt/lists/*
 
 # 设置工作目录
@@ -67,13 +67,12 @@ RUN mkdir -p temp logs
 
 # 设置环境变量
 ENV PYTHONUNBUFFERED=1
-ENV DISPLAY=:99
 ENV TZ=Asia/Shanghai
-# 基础镜像自带 Xvfb，默认使用干净浏览器让页面自己的 Cap widget 完成验证
+# 默认通过虚拟显示运行有头 Chrome
 ENV CLEAN_BROWSER=true
 
 RUN ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime && \
     echo ${TZ} > /etc/timezone
 
-# 运行应用
-CMD ["python3", "rainyun.py"]
+# 由 xvfb-run 启动虚拟显示，并在显示可用后运行应用
+CMD ["xvfb-run", "-a", "-e", "/dev/stderr", "-s", "-screen 0 1280x1024x24", "python3", "rainyun.py"]
