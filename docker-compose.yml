@@ -1,84 +1,8 @@
-# 雨云签到工具 Docker Compose 配置
-# 
-# 使用方法：
-# 1. 启动定时模式（推荐）：docker-compose up -d rainyun-schedule
-#    - 首次启动1分钟后执行一次签到
-#    - 然后每天早上8点自动执行
-#    - 程序持续运行，自动重启
-#    - 支持多账号签到
-# 
-# 2. 单次运行（测试用）：docker-compose run rainyun-once
-#    - 执行一次签到后退出
-# 
-# 3. 查看日志：docker logs rainyun-schedule -f
-# 4. 停止定时任务：docker-compose down
-#
-# 多账号配置示例：
-#   RAINYUN_USERNAME=user1@qq.com|user2@163.com|user3@gmail.com
-#   RAINYUN_PASSWORD=pass1|pass2|pass3
-
 services:
-  # 单次运行模式（测试用）
-  rainyun-once:
-    build: .
-    container_name: rainyun-once
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-    environment:
-      # 雨云登录凭据 - 请在 .env 文件中配置
-      - RAINYUN_USERNAME=${RAINYUN_USERNAME}
-      - RAINYUN_PASSWORD=${RAINYUN_PASSWORD}
-      # Push Message
-      - PUSHPLUS_TOKEN=${PUSHPLUS_TOKEN}
-      # Push Message (WXPusher)
-      - WXPUSHER_APP_TOKEN=${WXPUSHER_APP_TOKEN}
-      - WXPUSHER_UIDS=${WXPUSHER_UIDS}
-      - WXPUSHER_TOPIC_IDS=${WXPUSHER_TOPIC_IDS}
-      # Push Message (DingTalk)
-      - DINGTALK_ACCESS_TOKEN=${DINGTALK_ACCESS_TOKEN}
-      - DINGTALK_SECRET=${DINGTALK_SECRET}
-      # Push Message (Email)
-      - SMTP_HOST=${SMTP_HOST}
-      - SMTP_PORT=${SMTP_PORT}
-      - SMTP_USER=${SMTP_USER}
-      - SMTP_PASS=${SMTP_PASS}
-      - SMTP_TO=${SMTP_TO}
-      # 运行模式配置
-      - RUN_MODE=once
-      # 干净浏览器：跳过 stealth/指纹脚本，使用页面自己的 Cap widget 验证
-      - CLEAN_BROWSER=${CLEAN_BROWSER:-true}
-      # 每日奖励选择：points=500 积分（默认），lottery=抽奖券 × 1
-      - DAILY_REWARD=${DAILY_REWARD:-points}
-      # 可选配置
-      - DEBUG=${DEBUG:-false}
-      - MAX_DELAY=${MAX_DELAY:-5}
-      - MAX_WORKERS=${MAX_WORKERS:-1}
-      - TIMEOUT=${TIMEOUT:-15000}
-      # Python环境配置
-      - PYTHONUNBUFFERED=1
-      - TZ=Asia/Shanghai
-      # 截图嵌入策略 (all / failed_only / none)
-      - SCREENSHOT_MODE=${SCREENSHOT_MODE:-failed_only}
-    volumes:
-      # 挂载临时目录（用于验证码图片）
-      - ./temp:/app/temp
-      - ./logs:/app/logs
-    # 内存限制（干净模式 Chrome + Xvfb 至少 1g）
-    mem_limit: 1g
-    # CPU限制
-    cpus: '0.3'
-    # 安全配置
-    security_opt:
-      - seccomp:unconfined
-    profiles:
-      - once  # 单次运行
-
-  # 定时运行模式（推荐）- 首次启动1分钟后执行，然后每天8点执行
+  # 启动后立即签到，之后按设定时间每天执行
   rainyun-schedule:
     build: .
+    init: true  # xvfb-run 需要接收 Xvfb 的就绪信号
     container_name: rainyun-schedule
     restart: unless-stopped
     logging:
@@ -87,9 +11,10 @@ services:
         max-size: "10m"
         max-file: "7"
     environment:
-      # 雨云登录凭据 - 请在 .env 文件中配置
+      # 雨云账号配置，请在 .env 文件中填写
       - RAINYUN_USERNAME=${RAINYUN_USERNAME}
       - RAINYUN_PASSWORD=${RAINYUN_PASSWORD}
+      - RAINYUN_ACCOUNT_LABELS=${RAINYUN_ACCOUNT_LABELS:-}
       # Push Message
       - PUSHPLUS_TOKEN=${PUSHPLUS_TOKEN}
       # Push Message (WXPusher)
@@ -99,14 +24,18 @@ services:
       # Push Message (DingTalk)
       - DINGTALK_ACCESS_TOKEN=${DINGTALK_ACCESS_TOKEN}
       - DINGTALK_SECRET=${DINGTALK_SECRET}
+      # Push Message (QQ Bot)
+      - QQ_BOT_APP_ID=${QQ_BOT_APP_ID:-}
+      - QQ_BOT_CLIENT_SECRET=${QQ_BOT_CLIENT_SECRET:-}
+      - QQ_BOT_GROUP_OPENID=${QQ_BOT_GROUP_OPENID:-}
+      - QQ_BOT_USER_OPENID=${QQ_BOT_USER_OPENID:-}
       # Push Message (Email)
       - SMTP_HOST=${SMTP_HOST}
       - SMTP_PORT=${SMTP_PORT}
       - SMTP_USER=${SMTP_USER}
       - SMTP_PASS=${SMTP_PASS}
       - SMTP_TO=${SMTP_TO}
-      # 运行模式配置
-      - RUN_MODE=schedule
+      # 每日签到时间
       - SCHEDULE_TIME=${SCHEDULE_TIME:-08:00}
       # 干净浏览器：跳过 stealth/指纹脚本，使用页面自己的 Cap widget 验证
       - CLEAN_BROWSER=${CLEAN_BROWSER:-true}

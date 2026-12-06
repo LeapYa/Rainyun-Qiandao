@@ -10,7 +10,21 @@ cd "$PROJECT_DIR" || exit 1
 
 # 加载环境变量
 if [ -f .env ]; then
-    export $(grep -v '^#' .env | xargs)
+    # 单独读取账号备注，保留备注中的空格和分隔符。
+    bt_label_assignment=$(grep '^RAINYUN_ACCOUNT_LABELS=' .env | tail -n 1)
+    if [ -n "$bt_label_assignment" ]; then
+        bt_account_labels=${bt_label_assignment#*=}
+        bt_account_labels=${bt_account_labels%$'\r'}
+        case "$bt_account_labels" in
+            \"*\"|\'*\') bt_account_labels=${bt_account_labels:1:-1} ;;
+        esac
+        export RAINYUN_ACCOUNT_LABELS="$bt_account_labels"
+    fi
+
+    bt_env_assignments=$(grep -vE '^(#|RAINYUN_ACCOUNT_LABELS=)' .env | xargs)
+    if [ -n "$bt_env_assignments" ]; then
+        export $bt_env_assignments
+    fi
 fi
 
 # 强制设置运行模式为单次运行（交由宝塔计划任务调度）
