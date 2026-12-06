@@ -458,6 +458,8 @@ v3.1 起不需要。仓库内置「同步上游仓库」workflow，每天北京�
 
 每日签到奖励选择功能（`DAILY_REWARD`）由 [@3259006402](https://github.com/3259006402) 在 [PR #4](https://github.com/LeapYa/Rainyun-Qiandao/pull/4) 贡献，感谢其提交。
 
+Docker 容器内缺少 X server 的根因定位（基础镜像启动 Xvfb 的 `entry_point.sh` 挂在 Cmd 上，被 Dockerfile 的 CMD 覆盖）、QQ 开放平台机器人推送（`QQBotProvider`，含截图上传与素材清理）、通知账号备注（`RAINYUN_ACCOUNT_LABELS`）及报告内容的 HTML/Markdown 转义，由 [@qiuxtao](https://github.com/qiuxtao) 在 [PR #8](https://github.com/LeapYa/Rainyun-Qiandao/pull/8) 贡献，感谢其提交。
+
 > [!NOTE]
 > **免责声明与致谢**
 >
