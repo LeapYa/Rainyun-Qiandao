@@ -6,7 +6,11 @@
 
 **雨云签到工具 容器化部署后可实现每日自动签到~**
 
-雨云每日签到现使用 **Cap 验证**。本工具通过 Selenium 操作签到页面，并等待页面完成验证。
+众所周知，雨云为了防止白嫖加入了~~TCaptcha验证码~~**Cap 验证**，但主包对JS逆向一窍不通，纯请求的方法便走不通了。
+
+因此只能曲线救国，使用 **Selenium+OpenCV** 来模拟真人操作。
+
+经不严谨测试，目前的方案验证码识别率高达**~~48.3%~~ 99%**~~，不过多次重试最终也能通过验证，那么目的达成~~！
 
 **本分支特色功能：**
 
@@ -64,9 +68,9 @@ cp .env.example .env
 | `RAINYUN_PASSWORD` | 对应密码（必填），按账号顺序用 `\|` 分隔 | `pass1\|pass2` |
 | `RAINYUN_ACCOUNT_LABELS` | 通知中的账号备注（可选），按账号顺序用 `\|` 分隔 | `账号1\|账号2` |
 
-备注留空时，通知显示脱敏后的账号。
+备注留空时，通知显示雨云账号本身。
 
-使用 GitHub Actions 每日签到时，可在仓库 Secrets 中添加 `RAINYUN_ACCOUNT_LABELS`。手动触发时若输入了测试凭据，推送显示脱敏后的测试账号。
+使用 GitHub Actions 每日签到时，可在仓库 Secrets 中添加 `RAINYUN_ACCOUNT_LABELS`。手动触发时若输入了测试凭据，推送显示测试账号。
 
 #### 📢 通知渠道配置（可选，至少配一个才能收到推送）
 
@@ -104,6 +108,7 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 | 变量名                  | 说明                             | 默认值    |
 | ----------------------- | -------------------------------- | --------- |
 | `SCHEDULE_TIME`       | 内置调度器每日签到时间           | `08:00` |
+| `SCHEDULE_JITTER`    | 每日签到的随机延迟上限（分钟），在 `SCHEDULE_TIME` 基础上随机延后，设 `0` 关闭 | `15` |
 | `DEBUG`               | 开启调试日志                     | `false` |
 | `MAX_DELAY`           | 多账号错峰启动最大随机延时（秒） | `15`    |
 | `MAX_WORKERS`         | 最大并发线程数（内存小的 VPS 建议 `1`；Docker compose 默认 `1`） | `3`     |
@@ -134,7 +139,7 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 
 #### 使用 Docker 部署（推荐）
 
-服务启动后立即执行首次签到，可在日志中查看结果。服务会持续运行，并在每天指定时间（默认 08:00）自动签到。镜像通过 `xvfb-run` 启动虚拟显示，供有头 Chrome 使用。
+服务启动后随机延迟 1~5 分钟执行首次签到，可在日志中查看结果。服务会持续运行，并在每天指定时间（默认 08:00）基础上随机延迟 0~15 分钟自动签到。镜像会自行启动 Xvfb 虚拟显示，供有头 Chrome 使用。
 
 ```bash
 # 启动定时服务
@@ -145,6 +150,18 @@ sudo docker compose logs -f
 
 # 停止服务
 sudo docker compose down
+```
+
+#### 使用 Docker 单次运行
+
+适合测试账号配置是否正确，或者临时手动执行一次签到。运行结束后容器会自动退出。
+
+```bash
+# 立即执行一次签到（前台运行，可看到实时日志）
+sudo docker compose --profile once up rainyun-once
+
+# 或者后台运行
+sudo docker compose --profile once up -d rainyun-once
 ```
 
 #### 在宝塔面板 (BT Panel) / Linux 虚拟主机运行
@@ -429,7 +446,7 @@ v3.1 起不需要。仓库内置「同步上游仓库」workflow，每天北京�
 
 ### Q: 点了「500 积分」后一直停在弹窗 / 日志显示“等待签到完成中...”？
 
-雨云签到已改用 Cap 验证码，Cap 会检测 Selenium 的 `cdc_`、`navigator.webdriver` 以及 stealth/指纹篡改。`CLEAN_BROWSER` 默认开启（Docker 与 Actions 用 `xvfb-run` 启动虚拟显示），无需设置；VPS/青龙等无桌面 Linux 只需用 `xvfb-run` 运行。旧模式（headless + stealth + 指纹）已无法通过 Cap，该变量仅在调试对比时设为 `false`。
+雨云签到已改用 Cap 验证码，Cap 会检测 Selenium 的 `cdc_`、`navigator.webdriver` 以及 stealth/指纹篡改。`CLEAN_BROWSER` 默认开启（Docker 镜像自行启动 Xvfb，Actions 用 `xvfb-run`），无需设置；VPS/青龙等无桌面 Linux 只需用 `xvfb-run` 运行。旧模式（headless + stealth + 指纹）已无法通过 Cap，该变量仅在调试对比时设为 `false`。
 
 ## 致谢
 

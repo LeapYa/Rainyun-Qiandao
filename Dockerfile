@@ -67,6 +67,7 @@ RUN mkdir -p temp logs
 
 # 设置环境变量
 ENV PYTHONUNBUFFERED=1
+ENV DISPLAY=:99
 ENV TZ=Asia/Shanghai
 # 默认通过虚拟显示运行有头 Chrome
 ENV CLEAN_BROWSER=true
@@ -74,5 +75,7 @@ ENV CLEAN_BROWSER=true
 RUN ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime && \
     echo ${TZ} > /etc/timezone
 
-# 由 xvfb-run 启动虚拟显示，并在显示可用后运行应用
-CMD ["xvfb-run", "-a", "-e", "/dev/stderr", "-s", "-screen 0 1280x1024x24", "python3", "rainyun.py"]
+# 自行启动 Xvfb 并等它就绪后运行应用
+# 不用 xvfb-run：它靠 SIGUSR1 握手等 Xvfb 就绪，在本镜像里需要 init 进程转发信号，
+# 否则容器会静默卡住、脚本永不执行
+CMD ["sh", "-c", "Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp & for i in $(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.2; done; exec python3 rainyun.py"]

@@ -2075,14 +2075,6 @@ def cleanup_old_screenshots(screenshot_dir, days=7):
 
 
 
-def mask_notification_account(username):
-    """保留账号两端的少量字符，同时隐藏至少一个字符。"""
-    visible_chars = min(3, (len(username) - 1) // 2)
-    if visible_chars <= 0:
-        return "***"
-    return f"{username[:visible_chars]}***{username[-visible_chars:]}"
-
-
 def parse_accounts():
     """解析账号凭据及对应的通知备注。"""
     usernames = os.getenv("RAINYUN_USERNAME", "").split("|")
@@ -2319,7 +2311,7 @@ def run_all_accounts():
             notification_results = [
                 {
                     **(result or {'status': False, 'msg': '签到任务执行异常'}),
-                    'username': label or mask_notification_account(username),
+                    'username': label or username,
                 }
                 for (username, _), result, label in zip(accounts, final_results, account_labels)
             ]
@@ -3642,6 +3634,14 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
 def scheduled_checkin():
     """定时任务包装器"""
     logger.info(f"定时任务触发 - {now_local().strftime('%Y-%m-%d %H:%M:%S')}")
+
+    # 在设定时间基础上随机延后，避免每天固定时刻触发
+    jitter_minutes = int(os.getenv("SCHEDULE_JITTER", "15"))
+    if jitter_minutes > 0:
+        delay_seconds = random.randint(0, jitter_minutes * 60)
+        logger.info(f"随机延迟 {delay_seconds} 秒后执行签到（SCHEDULE_JITTER={jitter_minutes} 分钟）")
+        time.sleep(delay_seconds)
+
     success = run_all_accounts()
     
     if success:
@@ -3723,11 +3723,20 @@ if __name__ == "__main__":
         logger.info("程序将持续运行，按 Ctrl+C 退出")
         logger.info(f"当前应用时区: {get_app_timezone_name()}")
         
-        daily_job = schedule.every().day.at(schedule_time).do(scheduled_checkin)
+        schedule.every().day.at(schedule_time).do(scheduled_checkin)
         
         try:
-            logger.info("启动后立即执行首次签到任务（所有账号）")
-            daily_job.run()
+            # 启动后随机延迟再首次签到：避开容器重启带来的抖动，也避免固定时刻触发
+            first_delay = random.randint(60, 300)
+            logger.info(f"首次签到将在 {first_delay} 秒后执行（随机延迟 1~5 分钟）")
+            time.sleep(first_delay)
+
+            logger.info("执行首次签到任务（所有账号）")
+            success = run_all_accounts()
+            if success:
+                logger.info("首次签到任务执行成功！")
+            else:
+                logger.error("首次签到任务执行失败！")
 
             logger.info("调度器已启动，等待下一次签到...")
             while True:
