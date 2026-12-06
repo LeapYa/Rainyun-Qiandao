@@ -135,11 +135,13 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 
 </details>
 
-### 3. 部署与运行
+### 3. 启动服务（选择一种模式）
 
-#### 使用 Docker 部署（推荐）
+根据你的不同场景和使用需求，从以下三种模式中**选择一种**运行
 
-服务启动后随机延迟 1~5 分钟执行首次签到，可在日志中查看结果。服务会持续运行，并在每天指定时间（默认 08:00）基础上随机延迟 0~15 分钟自动签到。镜像会自行启动 Xvfb 虚拟显示，供有头 Chrome 使用。
+#### 模式一：使用Docker定时运行（推荐）
+
+适合长期部署，程序会持续运行，启动后随机延迟 1~5 分钟执行首次签到，之后每天在指定时间（默认08:00）基础上随机延迟 0~15 分钟自动执行。镜像会自行启动 Xvfb 虚拟显示，供有头 Chrome 使用。
 
 ```bash
 # 启动定时服务
@@ -152,7 +154,7 @@ sudo docker compose logs -f
 sudo docker compose down
 ```
 
-#### 使用 Docker 单次运行
+#### 模式二：使用Docker单次运行
 
 适合测试账号配置是否正确，或者临时手动执行一次签到。运行结束后容器会自动退出。
 
@@ -164,7 +166,7 @@ sudo docker compose --profile once up rainyun-once
 sudo docker compose --profile once up -d rainyun-once
 ```
 
-#### 在宝塔面板 (BT Panel) / Linux 虚拟主机运行
+#### 模式三：在宝塔面板 (BT Panel) / Linux 虚拟主机运行
 
 适用于不方便使用 Docker，希望直接在 Linux 服务器（如宝塔面板环境）上运行本工具的用户，如果需要再虚拟主机上运行，请确保您的虚拟主机支持 Python 3.8+ 和 Chromium 浏览器，或者购买和使用**特殊虚拟主机**（任意使用所有函数/完全ROOT权限的虚拟主机）。
 
@@ -303,7 +305,7 @@ http://192.168.1.1:8080
 ### 2026-11-27 (v3.3)
 
 - 2026-11-27 起，雨云签到验证码切换为 Cap。Cap 的 instrumentation 会检测 Selenium 的 `cdc_` 标记、`navigator.webdriver` 与 stealth/指纹篡改，新增 `CLEAN_BROWSER`：关闭 automation 开关、跳过 stealth/指纹脚本、使用 Chrome 原生 UA、Xvfb 有头运行、清理 `cdc_` 标记
-- GitHub Actions 与 Docker 默认启用 `CLEAN_BROWSER`：Actions 通过 `xvfb-run` 提供有头环境，Docker 镜像通过 `xvfb-run` 启动 Xvfb
+- GitHub Actions 与 Docker 默认启用 `CLEAN_BROWSER`：Actions 通过 `xvfb-run` 提供有头环境，Docker 使用基础镜像自带的 Xvfb（`DISPLAY=:99`）
 - `CLEAN_BROWSER` 现已默认开启，无需设置；旧模式（headless + stealth + 指纹）无法通过 Cap，该变量降级为调试逃生口，仅对比测试时设 `false`
 - 感谢 @3259006402 在 [PR #4](https://github.com/LeapYa/Rainyun-Qiandao/pull/4) 贡献每日签到奖励选择功能
 - 新增 `DAILY_REWARD` 环境变量：每日签到奖励可选 `points`（500 积分，默认）或 `lottery`（抽奖券 × 1），不配置时行为与之前完全一致
