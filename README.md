@@ -18,7 +18,7 @@
 2. ✅ GitHub Actions —— 支持利用 GitHub Actions 免费资源进行每日自动签到，无需服务器
 3. ✅ 宝塔面板 (BT Panel) / Linux 特殊虚拟主机运行 —— 提供 `script/run_bt.sh` 脚本，无需配置环境
 4. ✅ 多账号支持 —— 支持配置无限个账号并发签到（使用 `|` 分隔），各账号随机浏览器指纹，并发执行
-5. ✅ 多通道通知 —— 支持 PushPlus、WXPusher、钉钉、QQ 开放平台机器人和邮件
+5. ✅ 多通道通知 —— 支持 PushPlus、WXPusher、钉钉、QQ 开放平台机器人、Server酱、企业微信群机器人、自定义 Webhook 和邮件
 6. ✅ 代理 IP 池 —— 支持配置 HTTP 代理，防止因 IP 封锁导致的签到失败
 7. ✅ 智能截图 —— 签到成功/失败自动截图并压缩上传，不仅有图有真相，还节省流量
 8. ✅ 拦截自动代理 —— 动态探测 `app.rainyun.com` 可达性，被拦截时自动抓取国内免费代理绕过（无需手动配置，直连可达时优先直连，覆盖海外 Actions、海外/国内 VPS、Docker 等所有环境）
@@ -74,25 +74,27 @@ cp .env.example .env
 
 #### 📢 通知渠道配置（可选，至少配一个才能收到推送）
 
-| 变量名                    | 说明                                                     | 备注                           |
-| ------------------------- | -------------------------------------------------------- | ------------------------------ |
-| `PUSHPLUS_TOKEN`        | [PushPlus](http://www.pushplus.plus/) Token               | 实名用户 2 万字 / 会员 10 万字 |
-| `WXPUSHER_APP_TOKEN`    | [WXPusher](http://wxpusher.zjiecode.com/admin/) App Token | 限制 4 万字                    |
-| `WXPUSHER_UIDS`         | WXPusher 接收者 UID，多个用`,` 分隔                    | 个人标识                       |
-| `WXPUSHER_TOPIC_IDS`    | WXPusher 主题 ID，多个用`,` 分隔                       | 群发标识                       |
-| `DINGTALK_ACCESS_TOKEN` | 钉钉机器人 Access Token                                  | 限制约 2 万字                  |
-| `DINGTALK_SECRET`       | 钉钉机器人加签密钥                                       | 可选                           |
-| `QQ_BOT_APP_ID`         | QQ 开放平台机器人 AppID                                   | 启用 QQ 通知时必填              |
-| `QQ_BOT_CLIENT_SECRET`  | QQ 开放平台机器人 AppSecret（用于 API 的 ClientSecret）   | 启用 QQ 通知时必填              |
-| `QQ_BOT_GROUP_OPENID`   | QQ 群聊 OpenID                                            | 与单聊 OpenID 至少填一项       |
-| `QQ_BOT_USER_OPENID`    | QQ 单聊用户 OpenID                                        | 两项都填时同时发送             |
-| `SMTP_HOST`             | SMTP 服务器地址                                          | 如`smtp.qq.com`              |
-| `SMTP_PORT`             | SMTP 端口                                                | `465`(SSL) 或 `587`(TLS)   |
-| `SMTP_USER`             | SMTP 登录用户名                                          |                                |
-| `SMTP_PASS`             | SMTP 授权码                                              | 不是登录密码                   |
-| `SMTP_TO`               | 收件人邮箱                                               | 不填则默认发给第一个签到账号   |
+| 变量名 | 说明 |
+| --- | --- |
+| `PUSHPLUS_TOKEN` | [PushPlus](http://www.pushplus.plus/) Token |
+| `WXPUSHER_APP_TOKEN` | [WXPusher](http://wxpusher.zjiecode.com/admin/) App Token |
+| `WXPUSHER_UIDS` / `WXPUSHER_TOPIC_IDS` | WXPusher 接收者 UID / 主题 ID，多个用 `,` 分隔 |
+| `DINGTALK_ACCESS_TOKEN` / `DINGTALK_SECRET` | 钉钉机器人 Access Token / 加签密钥（密钥可选） |
+| `QQ_BOT_APP_ID` / `QQ_BOT_CLIENT_SECRET` | QQ 开放平台机器人 AppID / AppSecret |
+| `QQ_BOT_GROUP_OPENID` / `QQ_BOT_USER_OPENID` | QQ 群聊 / 单聊 OpenID，至少填一项 |
+| `SERVERCHAN_SENDKEY` | [Server酱](https://sct.ftqq.com/) SendKey |
+| `WECOM_BOT_KEY` | 企业微信群机器人 Webhook 地址里的 `key` 参数 |
+| `WEBHOOK_URL` | 自定义 Webhook 地址，支持 `$title`、`$content`、`$markdown` |
+| `WEBHOOK_METHOD` / `WEBHOOK_CONTENT_TYPE` | 请求方法 / 内容类型，默认 `POST` / `application/json` |
+| `WEBHOOK_HEADERS` / `WEBHOOK_BODY` | 请求头 / 请求体模板，均可选 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_TO` | 邮件（SMTP）配置，`SMTP_TO` 不填默认发给第一个签到账号 |
 
 > **关于推送内容超长**：HTML 推送超限时会依次尝试无截图报告和精简摘要。PushPlus 会先按 10 万字（会员）尝试，失败后自动按 2 万字（实名）限额重试。
+
+<details>
+<summary>📖 <b>各渠道配置说明（点击展开）</b></summary>
+
+各渠道内容上限：PushPlus 实名 2 万字 / 会员 10 万字，WXPusher 4 万字，钉钉约 2 万字，企业微信 4096 字节，Server酱较宽松。超限时自动降级到无截图报告或精简摘要。
 
 ##### QQ 开放平台机器人
 
@@ -102,6 +104,20 @@ cp .env.example .env
 4. 自建部署把以上变量填入 `.env`（直接运行脚本时，请将变量导入进程环境），GitHub Actions 则在仓库中添加同名 Secrets。签到结束后，机器人会主动发送 Markdown 签到报告，内容过长时会改发精简报告或摘要。接收端需要允许机器人主动发送。 [消息收发规则](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html) · [Markdown 消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)
 
 QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一条报告。默认仅附上失败账号的截图。上传失败或消息长度不足时，报告会省略对应截图。发送结束后，程序会清理本次上传的素材以释放配额，已发送的截图仍可查看。 [QQ 素材管理](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/material-management.html)
+
+##### Server酱
+
+到 [Server酱](https://sct.ftqq.com/) 获取 SendKey 填入 `SERVERCHAN_SENDKEY` 即可，程序按前缀自动选择端点：`SCT` 开头走 `sctapi.ftqq.com`，`sctp` 开头走 `push.ft07.com`。标题会按接口要求去掉换行并截断到 32 字符，正文发送 Markdown 报告。免费版每天 5 条额度。 [接口文档](https://sct.ftqq.com/docs/integrations/python/)
+
+##### 企业微信群机器人
+
+在企业微信群里添加群机器人，复制 Webhook 地址里 `key=` 后面的值填入 `WECOM_BOT_KEY`。程序使用 `markdown_v2` 消息类型（支持标题、列表、分割线、表格，与报告语法一致），内容上限 4096 字节，超长时自动降级到精简报告或摘要；企业微信客户端 4.1.36 以下会把 `markdown_v2` 显示为纯文本。每个机器人每分钟最多 20 条。 [消息推送配置说明](https://developer.work.weixin.qq.com/document/path/91770)
+
+##### 自定义 Webhook
+
+`WEBHOOK_URL` 与 `WEBHOOK_BODY` 都支持三个占位符：`$title`（标题）、`$content`（纯文本摘要）、`$markdown`（Markdown 报告）。URL 里的占位符按 URL 编码替换，请求体里的按 `WEBHOOK_CONTENT_TYPE` 转义（JSON 转义 / 表单 URL 编码 / 原样）。请求头可写 JSON 对象或每行一个 `Key: Value`；不填 `WEBHOOK_BODY` 时发送 `{"title": ..., "content": ...}`。HTTP 2xx 视为发送成功。
+
+</details>
 
 #### ⚙️ 运行参数（可选）
 

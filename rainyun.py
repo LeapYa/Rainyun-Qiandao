@@ -652,6 +652,169 @@ class QQBotProvider(NotificationProvider):
         return None
 
 
+class ServerChanProvider(NotificationProvider):
+    """Server酱推送渠道（Turbo / Server酱³）"""
+    MAX_BYTES = 0  # desp 长度限制宽松，不做降级
+    CONTENT_KEYS = MARKDOWN_REPORT_KEYS
+    TITLE_MAX_CHARS = 32  # 超过会被服务端截断
+
+    def __init__(self, sendkey):
+        self.sendkey = sendkey
+
+    def send(self, title, context):
+        import re
+        import requests
+
+        content = self.select_content(context)
+        # title 不能含换行，超过 32 字符会被截断
+        safe_title = " ".join(title.splitlines()).strip()[:self.TITLE_MAX_CHARS]
+
+        if self.sendkey.startswith('sctp'):
+            match = re.match(r'sctp(\d+)t', self.sendkey)
+            if not match:
+                logging.error("Server酱 SendKey 格式无效，sctp 开头的密钥应形如 sctp123t...")
+                return False
+            url = f'https://{match.group(1)}.push.ft07.com/send/{self.sendkey}.send'
+        else:
+            url = f'https://sctapi.ftqq.com/{self.sendkey}.send'
+
+        try:
+            logging.info(f"Sending Server酱 notification: {safe_title} ({len(content.encode('utf-8'))} bytes)")
+            response = requests.post(
+                url,
+                json={'title': safe_title, 'desp': content},
+                headers={'Content-Type': 'application/json;charset=utf-8'},
+                timeout=30,
+            )
+            result = response.json()
+        except Exception as e:
+            logging.error(f"Error sending Server酱 notification: {e}")
+            return False
+
+        # Turbo 返回 code，Server酱³ 返回 errno
+        if result.get('code') == 0 or result.get('errno') == 0:
+            logging.info("Server酱 notification sent successfully")
+            return True
+        logging.error(f"Server酱 notification failed: {result.get('message') or result.get('errmsg')}")
+        return False
+
+
+class WeComBotProvider(NotificationProvider):
+    """企业微信群机器人推送渠道"""
+    MAX_BYTES = 4096  # markdown_v2 内容上限
+    CONTENT_KEYS = MARKDOWN_REPORT_KEYS
+    API_URL = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send'
+
+    def __init__(self, key):
+        self.key = key
+
+    def send(self, title, context):
+        import requests
+
+        heading = f'## {title}\n\n'
+        content = self.select_content(
+            context, max_bytes_override=self.MAX_BYTES - len(heading.encode('utf-8'))
+        )
+        # markdown_v2 支持列表、分割线、表格，与报告语法一致；旧版客户端会显示为纯文本
+        data = {'msgtype': 'markdown_v2', 'markdown_v2': {'content': heading + content}}
+
+        try:
+            logging.info(f"Sending 企业微信机器人 notification: {title} ({len((heading + content).encode('utf-8'))} bytes)")
+            response = requests.post(f'{self.API_URL}?key={self.key}', json=data, timeout=30)
+            result = response.json()
+        except Exception as e:
+            logging.error(f"Error sending 企业微信机器人 notification: {e}")
+            return False
+
+        if result.get('errcode') == 0:
+            logging.info("企业微信机器人 notification sent successfully")
+            return True
+        logging.error(f"企业微信机器人 notification failed: {result.get('errmsg')}")
+        return False
+
+
+class WebhookProvider(NotificationProvider):
+    """自定义 Webhook 推送渠道
+
+    URL 与请求体模板支持 $title、$content（纯文本摘要）、$markdown（Markdown 报告）三个占位符。
+    """
+    MAX_BYTES = 0
+    CONTENT_KEYS = ['summary_text']
+
+    def __init__(self, url, method='POST', content_type='application/json', headers='', body=''):
+        self.url = url
+        self.method = (method or 'POST').upper()
+        self.content_type = content_type or 'application/json'
+        self.headers = self._parse_headers(headers)
+        self.body = body
+
+    @staticmethod
+    def _parse_headers(raw):
+        """请求头支持 JSON 对象，或每行一个 `Key: Value`"""
+        import json
+
+        if not raw or not raw.strip():
+            return {}
+        text = raw.strip()
+        if text.startswith('{'):
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                logging.warning("Webhook 请求头不是合法 JSON，按行解析")
+            else:
+                if isinstance(parsed, dict):
+                    return {str(k): str(v) for k, v in parsed.items()}
+        headers = {}
+        for line in text.splitlines():
+            if ':' not in line:
+                continue
+            key, value = line.split(':', 1)
+            headers[key.strip()] = value.strip()
+        return headers
+
+    def _render(self, template, title, content, markdown, escape):
+        return (
+            template.replace('$title', escape(title))
+            .replace('$content', escape(content))
+            .replace('$markdown', escape(markdown))
+        )
+
+    def send(self, title, context):
+        import json
+        from urllib.parse import quote_plus
+        import requests
+
+        content = self.select_content(context)
+        markdown = context.get('markdown_full', '')
+
+        url = self._render(self.url, title, content, markdown, quote_plus)
+        if self.body:
+            if self.content_type == 'application/json':
+                body = self._render(self.body, title, content, markdown, lambda v: json.dumps(v, ensure_ascii=False)[1:-1])
+            elif self.content_type == 'application/x-www-form-urlencoded':
+                body = self._render(self.body, title, content, markdown, quote_plus)
+            else:
+                body = self._render(self.body, title, content, markdown, lambda v: v)
+        else:
+            body = json.dumps({'title': title, 'content': content}, ensure_ascii=False)
+
+        headers = dict(self.headers)
+        headers.setdefault('Content-Type', f'{self.content_type};charset=utf-8')
+
+        try:
+            logging.info(f"Sending Webhook notification: {title} ({len(body.encode('utf-8'))} bytes)")
+            response = requests.request(self.method, url, headers=headers, data=body.encode('utf-8'), timeout=30)
+        except Exception as e:
+            logging.error(f"Error sending Webhook notification: {e}")
+            return False
+
+        if 200 <= response.status_code < 300:
+            logging.info("Webhook notification sent successfully")
+            return True
+        logging.error(f"Webhook notification failed: HTTP {response.status_code} {response.text[:200]}")
+        return False
+
+
 class EmailProvider(NotificationProvider):
     """邮件推送渠道"""
     MAX_BYTES = 0  # 无限制
@@ -2278,6 +2441,30 @@ def run_all_accounts():
         elif any((qq_app_id, qq_client_secret, qq_group_openid, qq_user_openid)):
             logger.warning("QQ 机器人配置不完整，需要 AppID、ClientSecret 及至少一个接收方 OpenID")
 
+        # 注册 Server酱
+        serverchan_sendkey = os.getenv("SERVERCHAN_SENDKEY", "").strip()
+        if serverchan_sendkey:
+            logger.info("Configuring Server酱 provider...")
+            notification_manager.add_provider(ServerChanProvider(serverchan_sendkey))
+
+        # 注册企业微信群机器人
+        wecom_bot_key = os.getenv("WECOM_BOT_KEY", "").strip()
+        if wecom_bot_key:
+            logger.info("Configuring 企业微信群机器人 provider...")
+            notification_manager.add_provider(WeComBotProvider(wecom_bot_key))
+
+        # 注册自定义 Webhook
+        webhook_url = os.getenv("WEBHOOK_URL", "").strip()
+        if webhook_url:
+            logger.info("Configuring Webhook provider...")
+            notification_manager.add_provider(WebhookProvider(
+                webhook_url,
+                method=os.getenv("WEBHOOK_METHOD", "POST"),
+                content_type=os.getenv("WEBHOOK_CONTENT_TYPE", "application/json"),
+                headers=os.getenv("WEBHOOK_HEADERS", ""),
+                body=os.getenv("WEBHOOK_BODY", ""),
+            ))
+
         # 注册 Email
         smtp_host = os.getenv("SMTP_HOST")
         smtp_port = os.getenv("SMTP_PORT")
@@ -2325,6 +2512,7 @@ def run_all_accounts():
                 'markdown_lite':     generate_markdown_report(notification_results, compact=True),
                 'summary_html':      generate_summary_report(notification_results, fmt='html'),
                 'summary_markdown':  generate_summary_report(notification_results, fmt='markdown'),
+                'summary_text':      generate_summary_report(notification_results, fmt='text'),
             }
 
             # 记录各版本大小，便于调试

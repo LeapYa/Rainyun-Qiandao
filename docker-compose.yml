@@ -46,6 +46,14 @@ services:
       - QQ_BOT_CLIENT_SECRET=${QQ_BOT_CLIENT_SECRET:-}
       - QQ_BOT_GROUP_OPENID=${QQ_BOT_GROUP_OPENID:-}
       - QQ_BOT_USER_OPENID=${QQ_BOT_USER_OPENID:-}
+      # Push Message (Server酱 / 企业微信群机器人 / 自定义 Webhook)
+      - SERVERCHAN_SENDKEY=${SERVERCHAN_SENDKEY:-}
+      - WECOM_BOT_KEY=${WECOM_BOT_KEY:-}
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - WEBHOOK_METHOD=${WEBHOOK_METHOD:-POST}
+      - WEBHOOK_CONTENT_TYPE=${WEBHOOK_CONTENT_TYPE:-application/json}
+      - WEBHOOK_HEADERS=${WEBHOOK_HEADERS:-}
+      - WEBHOOK_BODY=${WEBHOOK_BODY:-}
       # Push Message (Email)
       - SMTP_HOST=${SMTP_HOST}
       - SMTP_PORT=${SMTP_PORT}
@@ -112,6 +120,14 @@ services:
       - QQ_BOT_CLIENT_SECRET=${QQ_BOT_CLIENT_SECRET:-}
       - QQ_BOT_GROUP_OPENID=${QQ_BOT_GROUP_OPENID:-}
       - QQ_BOT_USER_OPENID=${QQ_BOT_USER_OPENID:-}
+      # Push Message (Server酱 / 企业微信群机器人 / 自定义 Webhook)
+      - SERVERCHAN_SENDKEY=${SERVERCHAN_SENDKEY:-}
+      - WECOM_BOT_KEY=${WECOM_BOT_KEY:-}
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - WEBHOOK_METHOD=${WEBHOOK_METHOD:-POST}
+      - WEBHOOK_CONTENT_TYPE=${WEBHOOK_CONTENT_TYPE:-application/json}
+      - WEBHOOK_HEADERS=${WEBHOOK_HEADERS:-}
+      - WEBHOOK_BODY=${WEBHOOK_BODY:-}
       # Push Message (Email)
       - SMTP_HOST=${SMTP_HOST}
       - SMTP_PORT=${SMTP_PORT}
