@@ -446,6 +446,13 @@ GitHub 对 Fork 仓库的定时任务有限制，需要手动激活：
 
 v3.1 起不需要。仓库内置「同步上游仓库」workflow，每天北京时间 6:30 自动检查上游并合并更新到你的 Fork（你本地的修改在冲突时优先保留）。唯一的例外：v3.1 之前 Fork 的老仓库还没有这个 workflow，需手动 Sync fork 一次把 v3.1 拉下来，之后即全自动。
 
+需要知道的三点：
+
+- Fork 出来的仓库 workflow 默认是禁用的，要到 Actions 页面点一次 **Enable** 才会开始同步。
+- 「冲突时优先保留本地」意味着上游对同一处代码的修复合不进你的 Fork：同步会显示成功，但你运行的仍是自己那一版。改过核心文件的 Fork 建议定期手动 Sync fork 检查差异。
+- 如果你的 PR 被上游 squash 合并，你的提交不会出现在上游历史里，之后同步无法快进、只能走冲突保留本地那条路，上游后续改动同样可能合不进来。
+- 自动合并或推送失败时 workflow 会标红并给你发邮件（见 Actions 页面），不会静默跳过。
+
 ### Q: 点了「500 积分」后一直停在弹窗 / 日志显示“等待签到完成中...”？
 
 雨云签到已改用 Cap 验证码，Cap 会检测 Selenium 的 `cdc_`、`navigator.webdriver` 以及 stealth/指纹篡改。`CLEAN_BROWSER` 默认开启（Docker 镜像自行启动 Xvfb，Actions 用 `xvfb-run`），无需设置；VPS/青龙等无桌面 Linux 只需用 `xvfb-run` 运行。旧模式（headless + stealth + 指纹）已无法通过 Cap，该变量仅在调试对比时设为 `false`。

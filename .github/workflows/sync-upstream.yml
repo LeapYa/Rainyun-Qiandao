@@ -52,10 +52,14 @@ jobs:
             # 既不破坏 Fork 用户的本地修改，又能拿到上游的功能更新。
             echo "本地存在分叉提交，执行合并（冲突优先保留本地）..."
             git merge upstream/main -X ours --no-edit -m "chore: merge upstream changes [skip ci]" || {
-              echo "::warning::自动合并冲突过多，已放弃本次同步，请手动 Sync fork"
+              echo "::error::自动合并失败（存在 -X ours 无法自动解决的结构性冲突），请手动 Sync fork 处理"
               git merge --abort 2>/dev/null || true
-              exit 0
+              exit 1
             }
           fi
 
-          git push origin main && echo "同步完成" || echo "push 失败，等待下次运行"
+          git push origin main || {
+            echo "::error::推送失败（main 受分支保护或出现非快进更新），请手动 Sync fork 处理"
+            exit 1
+          }
+          echo "同步完成"
