@@ -70,6 +70,48 @@ jobs:
             exit 1
           fi
 
+          # 本地提交都已包含在上游（patch-id 一致）且工作树与上游完全相同时，
+          # 对齐上游只重写历史、不改动任何内容。
+          # 两个前置条件缺一不可：
+          #   - git cherry 输出非空：无共同祖先时它输出为空但退出码为 0，会被误判
+          #   - git diff --quiet：上游可能已撤销某个改动，而本地重新应用了同一 patch，
+          #     此时 cherry 仍标 -，直接 reset 会丢掉本地内容
+          CHERRY=$(git cherry upstream/main HEAD || true)
+          if [ -n "$CHERRY" ] && ! printf '%s\n' "$CHERRY" | grep -q '^+' \
+             && git diff --quiet HEAD upstream/main; then
+            echo "本地提交均已包含在上游（patch-id 一致），直接对齐上游"
+            git reset --hard upstream/main
+            git push --force-with-lease origin main || {
+              echo "::error::对齐推送失败（main 受分支保护或远端已有新提交），请手动处理"
+              exit 1
+            }
+            echo "同步完成"
+            exit 0
+          fi
+
+          # 本地分叉提交的作者全部来自上游（含 Actions 机器人）时，说明本地没有用户自有改动，
+          # 只是持有上游旧版本：即使工作树与上游不同（例如上游整理历史时改过内容），
+          # 对齐到上游也不会丢掉用户自己的东西。
+          # cherry-pick 会保留原作者，所以这里必须给出警告，不能静默对齐。
+          {
+            git log --format='%ae' upstream/main
+            echo '41898282+github-actions[bot]@users.noreply.github.com'
+          } | sort -u > "$RUNNER_TEMP/upstream-authors.txt"
+          LOCAL_AUTHORS=$(git log --no-merges --format='%ae' upstream/main..HEAD | sort -u)
+          if [ -n "$LOCAL_AUTHORS" ] \
+             && ! printf '%s\n' "$LOCAL_AUTHORS" | grep -Fxv -f "$RUNNER_TEMP/upstream-authors.txt" >/dev/null; then
+            LOCAL_COUNT=$(git rev-list --count upstream/main..HEAD)
+            echo "::warning::本地 $LOCAL_COUNT 个提交的作者均来自上游，本地没有自有改动，将对齐到上游最新状态"
+            echo "::warning::本地历史会被重写；如果你在 cherry-pick 之后做过微调，这些微调会丢失"
+            git reset --hard upstream/main
+            git push --force-with-lease origin main || {
+              echo "::error::对齐推送失败（main 受分支保护或远端已有新提交），请手动处理"
+              exit 1
+            }
+            echo "同步完成"
+            exit 0
+          fi
+
           if [ "$BASE" = "$LOCAL" ]; then
             # 本地无分叉提交，直接快进
             echo "快进合并上游更新..."
