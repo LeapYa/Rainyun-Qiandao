@@ -1,8 +1,8 @@
-# Rainyun-Qiandao-v3.4 (Selenium)
+# Rainyun-Qiandao-v3.5 (Selenium)
 
 **🐳 容器化部署，内置定时任务**
 
-**v3.4 版本更新！适配 Cap 点击验证（2026-12 改版），签到不再卡在等待**
+**v3.5 版本更新！修复 Docker 部署无法启动浏览器，新增 Server酱 / 企业微信 / 自定义 Webhook 推送**
 
 **雨云签到工具 容器化部署后可实现每日自动签到~**
 
@@ -159,6 +159,8 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 
 适合长期部署，程序会持续运行，启动后随机延迟 1-5 分钟执行首次签到，之后每天在指定时间（默认08:00）基础上随机延迟 0-15 分钟自动执行。镜像会自行启动 Xvfb 虚拟显示，供有头 Chrome 使用。
 
+升级到新版本后需要重新构建镜像，否则仍在运行旧镜像：`sudo docker compose up -d --build`
+
 ```bash
 # 启动定时服务
 sudo docker compose up -d
@@ -309,6 +311,21 @@ http://192.168.1.1:8080
 
 ## 更新日志
 
+### 2026-12-07 (v3.5)
+
+- 修复 Docker 部署无法启动浏览器：v3.3 起 `CLEAN_BROWSER` 默认开启后，Docker 镜像实际跑不起来——基础镜像启动 Xvfb 的 `entry_point.sh` 挂在 `Cmd` 上，被 Dockerfile 的 `CMD ["python3", "rainyun.py"]` 整段覆盖，容器内没有 X server，有头 Chrome 直接启动失败；镜像里的 `DISPLAY=:99` 又让脚本跳过告警，所以失败没有任何提示。现改为镜像自行启动 Xvfb 并等它就绪后再运行脚本，不依赖 `init` 进程转发信号。**Docker 用户升级需重新构建镜像**：`sudo docker compose up -d --build`
+- 新增推送渠道：Server酱（`SERVERCHAN_SENDKEY`，按 SendKey 前缀自动选择 Turbo / Server酱³ 端点）、企业微信群机器人（`WECOM_BOT_KEY`，`markdown_v2` 消息，上限 4096 字节）、自定义 Webhook（`WEBHOOK_URL`，支持 `$title` / `$content` / `$markdown` 占位符）
+- 新增 QQ 开放平台机器人推送（`QQ_BOT_*`）：发送 Markdown 报告，可附截图（上传到 QQ 素材库），群聊与单聊可同时发送
+- 新增通知账号备注 `RAINYUN_ACCOUNT_LABELS`，按账号顺序用 `|` 分隔；留空时通知显示雨云账号本身
+- 定时模式改为启动后随机延迟 1-5 分钟执行首次签到，每日定时在 `SCHEDULE_TIME` 基础上随机延迟 0-15 分钟（`SCHEDULE_JITTER` 可调，设 `0` 关闭），避免每天固定时刻触发
+- 恢复 `docker-compose` 的 `rainyun-once` 单次运行服务：`sudo docker compose --profile once up rainyun-once`
+- 通知报告里的账号名做 HTML / Markdown 转义，备注含特殊字符也不会破坏排版
+- 同步上游 workflow：合并或推送失败不再静默跳过（标红并通知）；上游历史被重写导致无共同祖先时给出明确报错与手动命令；合并后仍与上游有差异时列出未合入的改动；本地提交都已包含在上游时按 patch-id 自动对齐；手动触发可勾选 `force_sync` 强制对齐
+- 感谢 @qiuxtao 在 [PR #8](https://github.com/LeapYa/Rainyun-Qiandao/pull/8) 贡献 Docker 虚拟显示问题的定位、QQ 机器人推送与账号备注
+
+<details>
+<summary>📜 历史更新日志（v3.4 及更早，点击展开）</summary>
+
 ### 2026-12-01 (v3.4)
 
 - 2026-12-01 起，雨云 Cap 从隐形自动验证改为点击触发：点完“500 积分”后需点击页面里的验证按钮才开始 PoW 计算。脚本自动定位 `<cap-widget>` 自定义元素，在其 shadow DOM 内点击 `.captcha-trigger` 触发按钮；找不到按钮时按原流程继续，两种模式与灰度环境都能跑
@@ -337,9 +354,6 @@ http://192.168.1.1:8080
 - 修复雨云积分任务改版导致的签到失败：每日签到由 `<a>领取奖励</a>` 改为 `button.daily-check-in-task`（文字“去签到 / 已完成”），点击后需在弹窗内再点“500 积分”才触发验证码。新版按“点任务按钮 → 点弹窗奖励 → 识别验证码 → 等待已领取”执行，旧结构继续兼容，页面灰度期间不漏签
 - 修复改版后积分节点读取失败被误判为签到失败：积分读不到时记 0 并继续，签到结果以按钮/弹窗状态为准
 - 验证码轮询不再只依赖旧版 `div#t_verify` 加载框，改为检测实际可见的验证码 iframe，兼容慢网络下弹窗迟到
-
-<details>
-<summary>📜 历史更新日志（v3.1 及更早，点击展开）</summary>
 
 ### 2026-09-24 (v3.1)
 
