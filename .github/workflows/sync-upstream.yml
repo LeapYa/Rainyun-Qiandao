@@ -5,11 +5,17 @@ name: 同步上游仓库
 # 本 workflow 每天在北京时间 6:30（签到前 15 分钟）检查上游，
 # 有新提交则自动合并并推送到 Fork 的 main，随后当天的签到即使用最新代码。
 # 在上游仓库自身运行时自动跳过。
+# 手动触发时可勾选 force_sync：丢弃本地所有改动，强制对齐上游。
 
 on:
   schedule:
     - cron: '30 22 * * *'
   workflow_dispatch:
+    inputs:
+      force_sync:
+        description: '强制对齐上游（丢弃本地 main 的所有改动，谨慎使用）'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,6 +32,8 @@ jobs:
           fetch-depth: 0
 
       - name: 同步上游
+        env:
+          FORCE_SYNC: ${{ github.event.inputs.force_sync }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -33,13 +41,33 @@ jobs:
           git remote add upstream https://github.com/LeapYa/Rainyun-Qiandao.git 2>/dev/null || true
           git fetch upstream main
 
+          # 手动勾选强制对齐：本地 main 直接重置为上游，丢弃全部本地改动
+          if [ "$FORCE_SYNC" = "true" ]; then
+            echo "::warning::已启用强制对齐，本地 main 的所有改动将被丢弃"
+            git reset --hard upstream/main
+            git push --force-with-lease origin main || {
+              echo "::error::强制对齐推送失败（main 受分支保护或远端已有新提交），请手动处理"
+              exit 1
+            }
+            echo "强制对齐完成"
+            exit 0
+          fi
+
           LOCAL=$(git rev-parse HEAD)
           REMOTE=$(git rev-parse upstream/main)
-          BASE=$(git merge-base HEAD upstream/main)
 
           if [ "$LOCAL" = "$REMOTE" ]; then
             echo "已是最新，无需同步"
             exit 0
+          fi
+
+          # 上游历史被重写后，老 Fork 与上游没有共同祖先，merge-base 会直接失败
+          if ! BASE=$(git merge-base HEAD upstream/main); then
+            echo "::error::与上游没有共同祖先（上游历史被重写过），自动同步无法进行"
+            echo "::error::保留本地改动：git fetch upstream && git merge upstream/main（手动解冲突）"
+            echo "::error::丢弃本地改动：git fetch upstream && git reset --hard upstream/main && git push --force"
+            echo "::error::或在 Actions 页面手动触发本 workflow 并勾选 force_sync"
+            exit 1
           fi
 
           if [ "$BASE" = "$LOCAL" ]; then
@@ -63,3 +91,10 @@ jobs:
             exit 1
           }
           echo "同步完成"
+
+          # 合并成功但内容仍与上游不同：冲突处保留了本地版本，上游修复没有合入
+          if ! git diff --quiet HEAD upstream/main; then
+            echo "::warning::同步完成，但以下上游改动未合入（冲突处保留了本地版本）："
+            git diff --stat HEAD upstream/main
+            echo "::warning::需要上游修复时请手动 Sync fork 并解决冲突，或手动触发本 workflow 并勾选 force_sync"
+          fi
