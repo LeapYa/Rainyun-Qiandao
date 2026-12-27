@@ -1,24 +1,10 @@
 name: 构建多架构 Docker 镜像
 
+# 仅手动触发或打 v* 标签时构建，避免在 fork 仓库上频繁跑 QEMU 多架构构建触发 Actions 规模风控
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ['v*']
-    paths:
-      - 'Dockerfile'
-      - 'Dockerfile.selenium'
-      - 'requirements.txt'
-      - 'rainyun.py'
-      - 'script/docker_smoke_test.py'
-      - '.github/workflows/docker-build.yml'
-  pull_request:
-    paths:
-      - 'Dockerfile'
-      - 'requirements.txt'
-      - 'rainyun.py'
-      - 'script/docker_smoke_test.py'
-      - '.github/workflows/docker-build.yml'
 
 permissions:
   contents: read
@@ -38,7 +24,6 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: 登录 GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -60,7 +45,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
