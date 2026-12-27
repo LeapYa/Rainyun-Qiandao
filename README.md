@@ -451,6 +451,10 @@ http://192.168.1.1:8080
 
 ## 常见问题
 
+### Q: 青龙面板也跑在 Docker 里，v3.6 换了 Dockerfile 会影响青龙吗？
+
+不会。青龙容器虽然基于 Docker，但签到用的是**青龙镜像自身的 Python 环境**直接运行 `rainyun.py`（依赖装在青龙容器内，浏览器用 `apt` 装 Chromium），**不使用本项目的 `Dockerfile` 或 `docker-compose.yml`**。因此镜像基础层更换为 `debian:trixie-slim` 对青龙无影响，`requirements.txt` 未改动，原 `xvfb-run` / `task` 任务命令和环境变量保持不变。同步代码后照常运行即可。
+
 ### Q: GitHub Actions / 海外 VPS 环境下签到失败，提示"代理过慢导致登录超时"或浏览器显示 This site can't be reached？
 
 雨云于 2026 年 8 月更新了海外 IP 拦截策略，海外环境（GitHub Actions、海外 VPS、Docker 等）访问 `app.rainyun.com` 会被拒绝连接。程序会自动检测拦截并抓取国内免费代理绕过。免费代理质量参差不齐，慢代理可能导致登录请求未在 30 秒内完成。程序会自动标记失败代理并换新代理重试，最多重试 3 次。如果所有代理都太慢，可以尝试：
