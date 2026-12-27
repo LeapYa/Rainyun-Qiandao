@@ -1,0 +1,11 @@
+.git
+.github
+.workbuddy
+__pycache__
+*.pyc
+.env
+logs/
+temp/
+covers/
+.screenshots/
+release-*-body.md

@@ -16,6 +16,14 @@ on:
         type: boolean
         required: false
         default: false
+      account_source:
+        description: 'Docker 模式使用的账号：test=测试账号，main=正式账号 Secrets'
+        type: choice
+        options:
+          - test
+          - main
+        required: false
+        default: test
 
 jobs:
   docker-checkin-test:
@@ -27,12 +35,14 @@ jobs:
       - name: 拉取预构建多架构镜像
         run: docker pull ghcr.io/leapya/rainyun-qiandao:latest
 
-      - name: 在 Docker 容器内执行测试账号签到
+      - name: 在 Docker 容器内执行签到
         env:
-          RAINYUN_USERNAME: ${{ github.event.inputs.test_username || secrets.RAINYUN_TEST_USERNAME }}
-          RAINYUN_PASSWORD: ${{ github.event.inputs.test_password || secrets.RAINYUN_TEST_PASSWORD }}
+          RAINYUN_USERNAME: ${{ inputs.account_source == 'main' && secrets.RAINYUN_USERNAME || github.event.inputs.test_username || secrets.RAINYUN_TEST_USERNAME }}
+          RAINYUN_PASSWORD: ${{ inputs.account_source == 'main' && secrets.RAINYUN_PASSWORD || github.event.inputs.test_password || secrets.RAINYUN_TEST_PASSWORD }}
           TINYPNG_API_KEY: ${{ secrets.TINYPNG_API_KEY }}
         run: |
+          # GitHub 默认 bash -e 不含 pipefail，不加这行 docker run 失败会被 tee 掩盖成绿勾
+          set -eo pipefail
           mkdir -p logs
           docker run --rm \
             -v "$PWD/logs:/app/logs" \
