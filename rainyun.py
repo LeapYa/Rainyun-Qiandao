@@ -2594,10 +2594,24 @@ def init_selenium(account_id: str, proxy: str = None):
         elif not os.environ.get("DISPLAY"):
             logger.warning("CLEAN_BROWSER 在 Linux 下需要 DISPLAY/Xvfb，Chrome 可能无法启动")
 
+        # Docker 内探测浏览器二进制（slim 镜像装的是 chromium，官方 selenium 镜像装的是 google-chrome）；
+        # 非 Docker 的 Linux（Actions / 宝塔）仍交给 Selenium 默认查找，避免误用版本不匹配的浏览器
+        if os.environ.get("CHROME_BIN"):
+            ops.binary_location = os.environ["CHROME_BIN"]
+            logger.info(f"使用 CHROME_BIN 指定的浏览器: {ops.binary_location}")
+        elif os.path.exists("/.dockerenv"):
+            for browser_bin in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+                if os.path.exists(browser_bin):
+                    ops.binary_location = browser_bin
+                    logger.info(f"Docker 环境使用浏览器: {browser_bin}")
+                    break
+
         # 检测 ChromeDriver 路径
         # 仅 Docker 使用固定路径 /usr/bin/chromedriver；Actions runner 预装的同名文件
         # 版本与 setup-chrome 装的 Chrome 不一致，故仅 /.dockerenv 存在时才用
         chromedriver_path = "/usr/bin/chromedriver"
+        if not os.path.exists(chromedriver_path) and os.path.exists("/usr/local/bin/chromedriver"):
+            chromedriver_path = "/usr/local/bin/chromedriver"
 
         if os.path.exists("/.dockerenv") and os.path.exists(chromedriver_path):
             logger.info(f"使用 Docker 镜像的 ChromeDriver: {chromedriver_path}")

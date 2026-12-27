@@ -1,0 +1,82 @@
+name: 构建多架构 Docker 镜像
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'Dockerfile'
+      - 'Dockerfile.selenium'
+      - 'requirements.txt'
+      - 'rainyun.py'
+      - 'script/docker_smoke_test.py'
+      - '.github/workflows/docker-build.yml'
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'requirements.txt'
+      - 'rainyun.py'
+      - 'script/docker_smoke_test.py'
+      - '.github/workflows/docker-build.yml'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: 设置 Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: 构建并推送双架构镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  smoke-arm64:
+    # GitHub 公开仓库免费的 ARM64 原生 runner，验证真实 ARM 硬件上的多进程浏览器
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 构建镜像
+        run: docker build -t rainyun:arm64-smoke .
+
+      - name: 运行 Python 依赖与浏览器冒烟测试
+        run: |
+          docker run --rm rainyun:arm64-smoke python3 -c "import cv2, numpy, selenium, requests, schedule; print('deps OK:', cv2.__version__, numpy.__version__, selenium.__version__)"
+          docker run --rm rainyun:arm64-smoke sh -c 'Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp & for i in $(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.2; done; python3 script/docker_smoke_test.py'

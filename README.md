@@ -157,7 +157,11 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 
 #### 模式一：使用Docker定时运行（推荐）
 
-适合长期部署，程序会持续运行，启动后随机延迟 1-5 分钟执行首次签到，之后每天在指定时间（默认08:00）基础上随机延迟 0-15 分钟自动执行。镜像会自行启动 Xvfb 虚拟显示，供有头 Chrome 使用。
+适合长期部署，程序会持续运行，启动后随机延迟 1-5 分钟执行首次签到，之后每天在指定时间（默认08:00）基础上随机延迟 0-15 分钟自动执行。镜像会自行启动 Xvfb 虚拟显示，供有头浏览器使用。
+
+镜像基于 `debian:trixie-slim` + Debian 官方 `chromium` / `chromium-driver` 构建，同时支持 **AMD64 与 ARM64**（群晖 / 飞牛 NAS、树莓派、ARM VPS 可直接 `docker compose up -d --build`），压缩体积约 450MB（`docker-compose.yml` 无需修改）。apt 与 pip 默认走清华源；国内服务器拉取 Docker Hub 基础镜像（约 28.5MB）若超时，请先配置镜像加速器。
+
+如遇到 Chromium 下 Cap 验证码不通过，想换用官方 Chrome 多架构镜像（`selenium/standalone-chrome:4.55.0`，约 1GB），可将 `docker-compose.yml` 中的 `build: .` 改为 `build: { context: ., dockerfile: Dockerfile.selenium }` 后重新构建。
 
 升级到新版本后需要重新构建镜像，否则仍在运行旧镜像：`sudo docker compose up -d --build`
 

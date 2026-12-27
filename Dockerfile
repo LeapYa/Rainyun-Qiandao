@@ -1,52 +1,28 @@
-# 使用包含 Chrome 和 ChromeDriver 的官方 Selenium 镜像
-FROM selenium/standalone-chrome:4.15.0
+# Debian 13 (trixie) slim + 官方 chromium / chromium-driver，原生支持 amd64 与 arm64
+# 相比 selenium/standalone-chrome 不带 Grid/JRE/VNC 等无关组件，压缩体积约 450MB（官方镜像约 1GB）
+FROM debian:trixie-slim
 
-# 切换到 root 用户进行安装
-USER root
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    DISPLAY=:99 \
+    TZ=Asia/Shanghai \
+    # 默认通过虚拟显示运行有头 Chromium
+    CLEAN_BROWSER=true
 
-# 镜像加速
+# 换清华 apt 源（debian.sources 为 deb822 格式），安装 Chromium、驱动、Python 与 Xvfb
+# procps 提供 pgrep/ps，供脚本清理僵尸进程及 compose 健康检查使用
 RUN set -eux; \
-    version_id=$(grep '^VERSION_ID=' /etc/os-release | cut -d= -f2 | tr -d '"'); \
-    codename=$(grep '^VERSION_CODENAME=' /etc/os-release | cut -d= -f2); \
-    if [ "$version_id" -ge 12 ]; then \
-        # Debian 12: 先使用 TUNA 的 http 源安装 ca-certificates，再换 https
-        mirror='http://mirrors.tuna.tsinghua.edu.cn/debian'; \
-        security_mirror='http://mirrors.tuna.tsinghua.edu.cn/debian-security'; \
-        comps='main contrib non-free non-free-firmware'; \
-        rm -f /etc/apt/sources.list.d/debian.sources; \
-        echo "deb ${mirror}/ ${codename} ${comps}"        >  /etc/apt/sources.list; \
-        echo "deb ${mirror}/ ${codename}-updates ${comps}" >> /etc/apt/sources.list; \
-        echo "deb ${mirror}/ ${codename}-backports ${comps}" >> /etc/apt/sources.list; \
-        echo "deb ${security_mirror}/ ${codename}-security ${comps}" >> /etc/apt/sources.list; \
-        apt-get update; \
-        apt-get install -y --no-install-recommends apt-transport-https ca-certificates fonts-wqy-zenhei tzdata; \
-        # 替换为 https 源
-        mirror='https://mirrors.tuna.tsinghua.edu.cn/debian'; \
-        security_mirror='https://mirrors.tuna.tsinghua.edu.cn/debian-security'; \
-        echo "deb ${mirror}/ ${codename} ${comps}"        >  /etc/apt/sources.list; \
-        echo "deb ${mirror}/ ${codename}-updates ${comps}" >> /etc/apt/sources.list; \
-        echo "deb ${mirror}/ ${codename}-backports ${comps}" >> /etc/apt/sources.list; \
-        echo "deb ${security_mirror}/ ${codename}-security ${comps}" >> /etc/apt/sources.list; \
-    elif [ "$version_id" -ge 11 ]; then \
-        # Debian 11: 使用 163 http 源安装 ca-certificates（如果需要 https 可再切换）
-        mirror='http://mirrors.163.com/debian'; \
-        security_mirror='http://mirrors.163.com/debian-security'; \
-        comps='main contrib non-free'; \
-        rm -f /etc/apt/sources.list.d/debian.sources; \
-        echo "deb ${mirror}/ ${codename} ${comps}"        >  /etc/apt/sources.list; \
-        echo "deb ${mirror}/ ${codename}-updates ${comps}" >> /etc/apt/sources.list; \
-        echo "deb ${mirror}/ ${codename}-backports ${comps}" >> /etc/apt/sources.list; \
-        echo "deb ${security_mirror}/ ${codename}-security ${comps}" >> /etc/apt/sources.list; \
-        apt-get update; \
-        apt-get install -y --no-install-recommends ca-certificates fonts-wqy-zenhei tzdata; \
-    else \
-        echo "Debian version $version_id detected; skipping mirror replacement as sources are EOL or unavailable."; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g; s|security.debian.org|mirrors.tuna.tsinghua.edu.cn|g' \
+            /etc/apt/sources.list.d/debian.sources; \
     fi; \
-    apt-get update
-
-# 安装 Python、pip 和虚拟显示所需的工具
-RUN apt-get install -y python3 python3-pip tzdata xvfb xauth && \
-    rm -rf /var/lib/apt/lists/*
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        chromium chromium-driver \
+        python3 python3-pip \
+        xvfb xauth procps \
+        fonts-wqy-zenhei tzdata ca-certificates; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 # 设置工作目录
 WORKDIR /app
@@ -54,25 +30,18 @@ WORKDIR /app
 # 复制 requirements 文件
 COPY requirements.txt .
 
-# 配置pip国内镜像源并安装依赖
-RUN pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
-    pip3 config set global.trusted-host pypi.tuna.tsinghua.edu.cn && \
-    pip3 install --no-cache-dir -r requirements.txt
+# 配置 pip 国内镜像源并安装依赖（Debian 12+ PEP 668 需 --break-system-packages）
+RUN pip3 install --no-cache-dir --break-system-packages \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        -r requirements.txt
 
 # 复制应用代码
 COPY . .
 
 # 创建必要目录
-RUN mkdir -p temp logs
-
-# 设置环境变量
-ENV PYTHONUNBUFFERED=1
-ENV DISPLAY=:99
-ENV TZ=Asia/Shanghai
-# 默认通过虚拟显示运行有头 Chrome
-ENV CLEAN_BROWSER=true
-
-RUN ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime && \
+RUN mkdir -p temp logs && \
+    ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime && \
     echo ${TZ} > /etc/timezone
 
 # 自行启动 Xvfb 并等它就绪后运行应用

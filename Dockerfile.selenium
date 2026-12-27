@@ -1,0 +1,57 @@
+# 备选方案：官方 Selenium Chrome 多架构镜像（4.55.0 起支持 linux/amd64 + linux/arm64，压缩约 1GB）
+# 若 Debian chromium 上过不了 Cap 验证，可改用此 Dockerfile 构建：
+#   docker build -f Dockerfile.selenium -t rainyun:selenium .
+ARG BASE_IMAGE=selenium/standalone-chrome:4.55.0
+FROM ${BASE_IMAGE}
+
+USER root
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PYTHONUNBUFFERED=1 \
+    DISPLAY=:99 \
+    TZ=Asia/Shanghai \
+    CLEAN_BROWSER=true
+
+# Ubuntu 源适配（amd64 -> ubuntu，arm64 -> ubuntu-ports；兼容 deb822 .sources 与传统 sources.list）
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$arch" = "arm64" ]; then \
+        repo_path="ubuntu-ports"; \
+    else \
+        repo_path="ubuntu"; \
+    fi; \
+    for f in /etc/apt/sources.list.d/*.sources /etc/apt/sources.list; do \
+        [ -f "$f" ] || continue; \
+        sed -i \
+            -e "s|https\?://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/${repo_path}|g" \
+            -e "s|https\?://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/${repo_path}|g" \
+            -e "s|https\?://ports.ubuntu.com/ubuntu-ports|https://mirrors.tuna.tsinghua.edu.cn/${repo_path}|g" \
+            "$f"; \
+    done; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        xvfb xauth procps fonts-wqy-zenhei tzdata ca-certificates; \
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+
+RUN pip3 install --no-cache-dir \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        -r requirements.txt || \
+    pip3 install --no-cache-dir --break-system-packages \
+        -i https://pypi.tuna.tsinghua.edu.cn/simple \
+        --trusted-host pypi.tuna.tsinghua.edu.cn \
+        -r requirements.txt
+
+COPY . .
+
+RUN mkdir -p temp logs && \
+    ln -snf /usr/share/zoneinfo/${TZ} /etc/localtime && \
+    echo ${TZ} > /etc/timezone
+
+# 覆盖基础镜像 CMD（其自带 Xvfb 由 entry_point.sh 启动），保持与主 Dockerfile 一致的自启 Xvfb 方式
+CMD ["sh", "-c", "Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp & for i in $(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.2; done; exec python3 rainyun.py"]
