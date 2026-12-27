@@ -1,8 +1,8 @@
-# Rainyun-Qiandao-v3.5 (Selenium)
+# Rainyun-Qiandao-v3.6 (Selenium)
 
 **🐳 容器化部署，内置定时任务**
 
-**v3.5 版本更新！修复 Docker 部署无法启动浏览器，新增 Server酱 / 企业微信 / 自定义 Webhook 推送**
+**v3.6 版本更新！Docker 镜像支持 ARM64 / AMD64 双架构并大幅精简体积，支持直接拉取预构建镜像**
 
 **雨云签到工具 容器化部署后可实现每日自动签到~**
 
@@ -159,14 +159,11 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 
 适合长期部署，程序会持续运行，启动后随机延迟 1-5 分钟执行首次签到，之后每天在指定时间（默认08:00）基础上随机延迟 0-15 分钟自动执行。镜像会自行启动 Xvfb 虚拟显示，供有头浏览器使用。
 
-镜像基于 `debian:trixie-slim` + Debian 官方 `chromium` / `chromium-driver` 构建，同时支持 **AMD64 与 ARM64**（群晖 / 飞牛 NAS、树莓派、ARM VPS 可直接 `docker compose up -d --build`），压缩体积约 450MB（`docker-compose.yml` 无需修改）。apt 与 pip 默认走清华源；国内服务器拉取 Docker Hub 基础镜像（约 28.5MB）若超时，请先配置镜像加速器。
-
-如遇到 Chromium 下 Cap 验证码不通过，想换用官方 Chrome 多架构镜像（`selenium/standalone-chrome:4.55.0`，约 1GB），可将 `docker-compose.yml` 中的 `build: .` 改为 `build: { context: ., dockerfile: Dockerfile.selenium }` 后重新构建。
-
-升级到新版本后需要重新构建镜像，否则仍在运行旧镜像：`sudo docker compose up -d --build`
+v3.6 起镜像同时支持 **AMD64 与 ARM64**（群晖 / 飞牛 NAS、树莓派、ARM VPS 均可直接运行），并默认拉取 GHCR 预构建多架构镜像 `ghcr.io/leapya/rainyun-qiandao:latest`，**无需本地编译**。环境变量和 `.env` 配置保持不变。
 
 ```bash
-# 启动定时服务
+# 拉取最新预构建镜像并启动定时服务（推荐）
+sudo docker compose pull
 sudo docker compose up -d
 
 # 查看实时日志
@@ -176,11 +173,20 @@ sudo docker compose logs -f
 sudo docker compose down
 ```
 
+升级到新版本只需重新执行 `sudo docker compose pull && sudo docker compose up -d`。
+
+**想本地构建源码（或无法访问 ghcr.io 时）：** `docker-compose.yml` 保留了 `build: .` 回退，执行 `sudo docker compose up -d --build` 即在本机编译镜像。本地构建使用 `debian:trixie-slim` + Debian 官方 `chromium` / `chromium-driver`（压缩体积约 450MB），apt 与 pip 默认走清华源；拉取 Docker Hub 基础镜像（约 28.5MB）若超时，请先给 Docker 配置镜像加速器。
+
+如遇到 Chromium 下 Cap 验证码不通过，想换用官方 Chrome 多架构镜像（`selenium/standalone-chrome:4.55.0`，约 1GB），可将 `docker-compose.yml` 中的 `build: .` 改为 `build: { context: ., dockerfile: Dockerfile.selenium }` 后执行 `sudo docker compose up -d --build`。
+
 #### 模式二：使用Docker单次运行
 
 适合测试账号配置是否正确，或者临时手动执行一次签到。运行结束后容器会自动退出。
 
 ```bash
+# 首次使用可先拉取预构建镜像
+sudo docker compose --profile once pull rainyun-once
+
 # 立即执行一次签到（前台运行，可看到实时日志）
 sudo docker compose --profile once up rainyun-once
 
@@ -315,6 +321,17 @@ http://192.168.1.1:8080
 
 ## 更新日志
 
+### 2026-12-28 (v3.6)
+
+- Docker 支持 ARM64 (aarch64) 多架构：基础镜像从仅支持 amd64 的 `selenium/standalone-chrome:4.15.0` 改为 `debian:trixie-slim` + Debian 官方 `chromium` / `chromium-driver`，同时支持 `linux/amd64` 与 `linux/arm64`（群晖 / 飞牛 NAS、树莓派、ARM VPS 可直接运行），镜像压缩体积从约 1GB 降至约 450MB
+- 新增 GHCR 预构建多架构镜像 `ghcr.io/leapya/rainyun-qiandao:latest`（公开可匿名拉取）：`docker-compose.yml` 默认指定该 `image` 并保留 `build: .` 回退，`docker compose pull && docker compose up -d` 免本地编译，环境变量完全不变
+- 浏览器路径适配：Docker 内自动探测 Chromium / Chrome 二进制路径（支持 `CHROME_BIN` 指定），驱动使用同版本 `chromedriver`；非 Docker Linux 环境（Actions、宝塔）行为不变；镜像内补充 `procps` 保证僵尸进程清理与健康检查正常
+- 新增 `Dockerfile.selenium` 备选方案（`selenium/standalone-chrome:4.55.0` 多架构）与 `script/docker_smoke_test.py` 冒烟脚本；新增 `.github/workflows/docker-build.yml`（手动或打 `v*` 标签时通过 Buildx 构建并推送多架构镜像，并在 `ubuntu-24.04-arm` 原生 ARM 机器上跑浏览器冒烟）
+- 提醒：当前浏览器验证覆盖了依赖导入与 Chromium 启动冒烟，真实账号在 Chromium 156 下过 Cap 验证码的表现欢迎反馈；如有兼容问题可切换 `Dockerfile.selenium`（见模式一说明）
+
+<details>
+<summary>📜 历史更新日志（v3.5 及更早，点击展开）</summary>
+
 ### 2026-12-07 (v3.5)
 
 - 修复 Docker 部署无法启动浏览器：v3.3 起 `CLEAN_BROWSER` 默认开启后，Docker 镜像实际跑不起来——基础镜像启动 Xvfb 的 `entry_point.sh` 挂在 `Cmd` 上，被 Dockerfile 的 `CMD ["python3", "rainyun.py"]` 整段覆盖，容器内没有 X server，有头 Chrome 直接启动失败；镜像里的 `DISPLAY=:99` 又让脚本跳过告警，所以失败没有任何提示。现改为镜像自行启动 Xvfb 并等它就绪后再运行脚本，不依赖 `init` 进程转发信号。**Docker 用户升级需重新构建镜像**：`sudo docker compose up -d --build`
@@ -326,9 +343,6 @@ http://192.168.1.1:8080
 - 通知报告里的账号名做 HTML / Markdown 转义，备注含特殊字符也不会破坏排版
 - 同步上游 workflow：合并或推送失败不再静默跳过（标红并通知）；上游历史被重写导致无共同祖先时给出明确报错与手动命令；合并后仍与上游有差异时列出未合入的改动；本地提交都已包含在上游时按 patch-id 自动对齐；手动触发可勾选 `force_sync` 强制对齐
 - 感谢 @qiuxtao 在 [PR #8](https://github.com/LeapYa/Rainyun-Qiandao/pull/8) 贡献 Docker 虚拟显示问题的定位、QQ 机器人推送与账号备注
-
-<details>
-<summary>📜 历史更新日志（v3.4 及更早，点击展开）</summary>
 
 ### 2026-12-01 (v3.4)
 

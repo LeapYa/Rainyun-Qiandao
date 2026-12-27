@@ -20,6 +20,9 @@
 services:
   # 单次运行模式（测试用）
   rainyun-once:
+    # 默认使用 GHCR 预构建多架构镜像（amd64 / arm64）：先执行 docker compose pull 拉取后启动即可免本地编译
+    # 需要本地构建源码时使用 docker compose up -d --build（build 配置保留作为回退）
+    image: ghcr.io/leapya/rainyun-qiandao:latest
     build: .
     container_name: rainyun-once
     logging:
@@ -93,6 +96,7 @@ services:
 
   # 定时运行模式（推荐）- 启动后随机延迟首次签到，然后每天定时执行
   rainyun-schedule:
+    image: ghcr.io/leapya/rainyun-qiandao:latest
     build: .
     container_name: rainyun-schedule
     restart: unless-stopped
