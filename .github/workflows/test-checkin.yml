@@ -11,9 +11,58 @@ on:
         description: '测试密码（留空则使用 Secrets 中的测试密码）'
         required: false
         default: ''
+      use_docker:
+        description: '改用 GHCR 预构建镜像在 Docker 容器内运行（验证镜像内浏览器与 Cap 签到）'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
+  docker-checkin-test:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.use_docker }}
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - name: 拉取预构建多架构镜像
+        run: docker pull ghcr.io/leapya/rainyun-qiandao:latest
+
+      - name: 在 Docker 容器内执行测试账号签到
+        env:
+          RAINYUN_USERNAME: ${{ github.event.inputs.test_username || secrets.RAINYUN_TEST_USERNAME }}
+          RAINYUN_PASSWORD: ${{ github.event.inputs.test_password || secrets.RAINYUN_TEST_PASSWORD }}
+          TINYPNG_API_KEY: ${{ secrets.TINYPNG_API_KEY }}
+        run: |
+          mkdir -p logs
+          docker run --rm \
+            -v "$PWD/logs:/app/logs" \
+            -e RAINYUN_USERNAME="$RAINYUN_USERNAME" \
+            -e RAINYUN_PASSWORD="$RAINYUN_PASSWORD" \
+            -e TINYPNG_API_KEY="$TINYPNG_API_KEY" \
+            -e RUN_MODE=once \
+            -e CLEAN_BROWSER=true \
+            -e DEBUG=false \
+            -e MAX_DELAY=1 \
+            -e TIMEOUT=60000 \
+            -e CHECKIN_MAX_RETRIES=3 \
+            -e DAILY_REWARD=points \
+            -e SCREENSHOT_MODE=failed_only \
+            -e TZ=Asia/Shanghai \
+            ghcr.io/leapya/rainyun-qiandao:latest 2>&1 | tee docker-checkin.log
+
+      - name: 上传 Docker 测试日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-checkin-logs-${{ github.run_number }}
+          path: |
+            docker-checkin.log
+            logs/
+          if-no-files-found: warn
+          retention-days: 7
+
   checkin-test:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.use_docker }}
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Shanghai
