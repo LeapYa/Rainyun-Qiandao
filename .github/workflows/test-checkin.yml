@@ -46,8 +46,8 @@ jobs:
           mkdir -p logs
           docker run --rm \
             -v "$PWD/logs:/app/logs" \
-            -e RAINYUN_USERNAME="$RAINYUN_USERNAME" \
-            -e RAINYUN_PASSWORD="$RAINYUN_PASSWORD" \
+            -e RAINYUN_USERNAME="${RAINYUN_USERNAME%%|*}" \
+            -e RAINYUN_PASSWORD="${RAINYUN_PASSWORD%%|*}" \
             -e TINYPNG_API_KEY="$TINYPNG_API_KEY" \
             -e RUN_MODE=once \
             -e CLEAN_BROWSER=true \
