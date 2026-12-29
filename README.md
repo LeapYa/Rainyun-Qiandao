@@ -1,8 +1,8 @@
-# Rainyun-Qiandao-v3.6 (Selenium)
+# Rainyun-Qiandao-v3.7 (Selenium)
 
 **🐳 容器化部署，内置定时任务**
 
-**v3.6 版本更新！Docker 镜像支持 ARM64 / AMD64 双架构并大幅精简体积，支持直接拉取预构建镜像**
+**v3.7 版本更新！修复低功耗 ARM 设备（如 RK3566 / 泰山派）因容器 CPU 限额过低导致的页面渲染超时，`PAGE_LOAD_TIMEOUT` 与低资源模式支持环境变量配置**
 
 **雨云签到工具 容器化部署后可实现每日自动签到~**
 
@@ -17,12 +17,12 @@
 1. ✅ Docker 一键部署 —— 提供 `Dockerfile` 与 `docker-compose`，开箱即用，无需配置环境
 2. ✅ GitHub Actions —— 支持利用 GitHub Actions 免费资源进行每日自动签到，无需服务器
 3. ✅ 宝塔面板 (BT Panel) / Linux 特殊虚拟主机运行 —— 提供 `script/run_bt.sh` 脚本，无需配置环境
-4. ✅ 多账号支持 —— 支持配置无限个账号并发签到（使用 `|` 分隔），各账号随机浏览器指纹，并发执行
+4. ✅ 多账号支持 —— 支持配置无限个账号并发签到（多账号之间用英文竖线分隔），各账号随机浏览器指纹，并发执行
 5. ✅ 多通道通知 —— 支持 PushPlus、WXPusher、钉钉、QQ 开放平台机器人、Server酱、企业微信群机器人、自定义 Webhook 和邮件
 6. ✅ 代理 IP 池 —— 支持配置 HTTP 代理，防止因 IP 封锁导致的签到失败
 7. ✅ 智能截图 —— 签到成功/失败自动截图并压缩上传，不仅有图有真相，还节省流量
 8. ✅ 拦截自动代理 —— 动态探测 `app.rainyun.com` 可达性，被拦截时自动抓取国内免费代理绕过（无需手动配置，直连可达时优先直连，覆盖海外 Actions、海外/国内 VPS、Docker 等所有环境）
-9. ✅ 签到状态校验 —— 点击领取奖励后轮询检查按钮是否变为"已完成"，检测验证码加载框（三个点）防止网络慢导致误判
+9. ✅ 签到状态校验 —— 点击领取奖励后轮询检查按钮是否变为“已完成”，检测验证码加载框（三个点）防止网络慢导致误判
 
 ## 食用方法
 
@@ -32,30 +32,27 @@
 > 下方文档主要针对 Docker / 宝塔面板等自建部署方式。
 > 青龙面板部署方式独立于下方步骤，请见 [青龙面板部署教程](https://www.leapya.com/article/22)。
 
-### 1.拉取项目
+### 1. 拉取项目
+
+> **在哪执行**：下面的命令都在**要运行签到的服务器 / NAS 上**执行，不是在你的 Windows / Mac 本地电脑上。请先 SSH 登录目标服务器（或打开 NAS 终端、宝塔的 SSH 终端），进入准备存放项目的目录（如 `/opt`、`/www/wwwroot` 或群晖的 `/volume1/docker`），再运行下面的命令。后面第 2、3 步的配置和 `docker compose` 命令也都在这个服务器上的项目目录里执行。
 
 ```bash
-git clone --depth 1 https://github.com/LeapYa/Rainyun-Qiandao.git
+# 在服务器上执行（默认走国内 GitHub 加速镜像，仓库内容与官方一致）
+git clone https://ghproxy.net/https://github.com/LeapYa/Rainyun-Qiandao.git
 cd Rainyun-Qiandao
 ```
 
+如果服务器直连 GitHub 正常，也可以直接使用官方地址 `git clone https://github.com/LeapYa/Rainyun-Qiandao.git`。通过加速镜像 clone 的仓库，后续 `git pull` 也会走该镜像；若以后镜像失效，可在项目目录执行 `git remote set-url origin https://github.com/LeapYa/Rainyun-Qiandao.git` 切回官方源。
+
 ### 2. 配置环境变量
 
-复制 `.env.example` 为 `.env` 文件，并填入你的账号信息：
-
-Windows (PowerShell):
-
-```powershell
-copy .env.example .env
-```
-
-Linux/Mac:
+在服务器上的项目目录里复制 `.env.example` 为 `.env`，并填入你的账号信息：
 
 ```bash
 cp .env.example .env
 ```
 
-编辑 `.env` 的雨云账号配置，填写账号、密码和可选的通知备注。多账号用 `|` 分隔。
+编辑 `.env` 的雨云账号配置，填写账号、密码和可选的通知备注。多账号之间用英文竖线分隔（格式见下表示例）。
 
 <details>
 <summary>📋 <b>完整参数列表（点击展开）</b></summary>
@@ -127,13 +124,27 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 | `SCHEDULE_JITTER`    | 每日签到的随机延迟上限（分钟），在 `SCHEDULE_TIME` 基础上随机延后，设 `0` 关闭 | `15` |
 | `DEBUG`               | 开启调试日志                     | `false` |
 | `MAX_DELAY`           | 多账号错峰启动最大随机延时（秒） | `15`    |
-| `MAX_WORKERS`         | 最大并发线程数（内存小的 VPS 建议 `1`；Docker compose 默认 `1`） | `3`     |
-| `TIMEOUT`             | 请求超时时间（毫秒）             | `30000` |
+| `MAX_WORKERS`         | 最大并发账号数：`auto` 按容器可用核数扣除宿主机当前 CPU 繁忙负载、再结合内存预算自动计算（上限 `4` 防风控），也可填整数固定 | `auto`  |
+| `TIMEOUT`             | 页面元素等待 / 滑块验证码超时：`auto` 按实测 CPU 算力在 `15`~`45`s 间取值；也可填具体毫秒数值固定（Actions workflow 显式设 `60000` 不受影响） | `auto`  |
+| `CAP_TIMEOUT`         | Cap PoW 计算与签到结果确认的最长轮询时间（秒）：`auto` 按实测 CPU 算力在 `45`~`240`s 间缩放（基准 `60`s），也可填具体秒数固定 | `auto`  |
 | `CHECKIN_MAX_RETRIES` | 签到失败最大重试次数             | `2`     |
 | `DAILY_REWARD`        | 每日奖励自动选择：`points`=500 积分（默认）/ `lottery`=抽奖券 × 1 | `points` |
 | `CLEAN_BROWSER`       | 干净浏览器（默认开启）：跳过 stealth/指纹脚本，用页面自己的 Cap widget 验证；仅调试旧模式时设 `false`。无桌面 Linux 仍需 `xvfb-run` | `true` |
+| `PAGE_LOAD_TIMEOUT`   | 页面加载超时（秒）：`auto` 用 V8 实测 CPU 算力系数缩放（基准 `25`s，锐龙9 等快核约 `20`~`25`s，弱核按比例放宽，范围 `20`~`180`s）；也可填具体秒数固定 | `auto` |
+| `LOW_RESOURCE_MODE`   | 低资源浏览器参数：`auto` 在 Docker 内检测到 CPU 配额 < 1 核或内存上限 ≤ 1536MB 时自动开启（减少后台节流与多渲染进程开销）；`true`/`false` 强制开关 | `auto` |
+| `DOCKER_MEM_LIMIT`    | Docker compose 容器内存上限（仅 Docker 生效，修改后需 `docker compose up -d` 重建容器） | `1g` |
 
-> **内存建议**：单账号 1 GB 起步（`MAX_WORKERS=1` + swap），Docker/青龙建议 2 GB；多账号并发建议 2 GB 以上。Xvfb 本身只占几十 MB，主要占用是 Chrome。
+> **内存与 CPU 建议**：单账号 1 GB 起步（`MAX_WORKERS=1` + swap），Docker/青龙建议 2 GB；多账号并发建议 2 GB 以上。Xvfb 本身只占几十 MB，主要占用是 Chrome（实测单账号约 400~470MB）。**CPU 默认不设硬上限**（v3.7 起 compose 移除了 `cpus` 限制）：签到是短时突发任务，不设限时可由 Linux 调度器动态调用宿主机所有空闲核心，空闲期浏览器退出后 CPU 占用自然为 0。低功耗 ARM 开发板（树莓派、RK3566 等 Cortex-A55 设备）尤其**不要自己把 `cpus` 限到 1 核以下**——0.3 核 A55 跑 Vue 前端 JS 会让渲染进程超时，且报出的 `Timed out receiving message from renderer` 很容易被误当成网络/代理问题。
+
+**想人为限制 CPU 占用（可选）**：不要直接改 `docker-compose.yml`（避免 `git pull` 冲突），在同目录新建 `docker-compose.override.yml`（compose 会自动合并）：
+
+```yaml
+services:
+  rainyun-once:
+    cpus: '1.5'
+  rainyun-schedule:
+    cpus: '1.5'
+```
 
 #### 🌐 代理 IP（可选）
 
@@ -157,12 +168,10 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 
 #### 模式一：使用Docker定时运行（推荐）
 
-适合长期部署，程序会持续运行，启动后随机延迟 1-5 分钟执行首次签到，之后每天在指定时间（默认08:00）基础上随机延迟 0-15 分钟自动执行。镜像会自行启动 Xvfb 虚拟显示，供有头浏览器使用。
-
-v3.6 起镜像同时支持 **AMD64 与 ARM64**（群晖 / 飞牛 NAS、树莓派、ARM VPS 均可直接运行），并默认拉取 GHCR 预构建多架构镜像 `ghcr.io/leapya/rainyun-qiandao:latest`，**无需本地编译**。环境变量和 `.env` 配置保持不变。
+适合长期部署：容器持续运行，启动后随机延迟 1~5 分钟执行首次签到，之后每天在 `SCHEDULE_TIME`（默认 08:00）基础上随机延迟 0~15 分钟自动执行。镜像支持 **AMD64 / ARM64**，默认拉取南京大学 GHCR 国内镜像 `ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest`（与官方 `ghcr.io` 同步，国内免代理直拉，无需本地编译）；镜像会自行启动 Xvfb，环境变量和 `.env` 配置保持不变。
 
 ```bash
-# 拉取最新预构建镜像并启动定时服务（推荐）
+# 拉取最新预构建镜像并启动定时服务
 sudo docker compose pull
 sudo docker compose up -d
 
@@ -173,11 +182,7 @@ sudo docker compose logs -f
 sudo docker compose down
 ```
 
-升级到新版本只需重新执行 `sudo docker compose pull && sudo docker compose up -d`。
-
-**想本地构建源码（或无法访问 ghcr.io 时）：** `docker-compose.yml` 保留了 `build: .` 回退，执行 `sudo docker compose up -d --build` 即在本机编译镜像。本地构建使用 `debian:trixie-slim` + Debian 官方 `chromium` / `chromium-driver`（压缩体积约 450MB），apt 与 pip 默认走清华源；拉取 Docker Hub 基础镜像（约 28.5MB）若超时，请先给 Docker 配置镜像加速器。
-
-如遇到 Chromium 下 Cap 验证码不通过，想换用官方 Chrome 多架构镜像（`selenium/standalone-chrome:4.55.0`，约 1GB），可将 `docker-compose.yml` 中的 `build: .` 改为 `build: { context: ., dockerfile: Dockerfile.selenium }` 后执行 `sudo docker compose up -d --build`。
+升级执行 `sudo docker compose pull && sudo docker compose up -d`（从 v3.6 或更早版本升级请同步新的 `docker-compose.yml` 后重建容器）。镜像源切换、本地编译、拉取超时、升级后旧限额未失效或切换官方 Chrome 镜像等问题见[常见问题](#常见问题)。
 
 #### 模式二：使用Docker单次运行
 
@@ -210,7 +215,7 @@ sudo docker compose --profile once up -d rainyun-once
 ##### (2) 安装 Chromium 浏览器
 
 如果您拥有 root 权限或特殊虚拟主机，请务必执行此步骤以安装系统级依赖和浏览器。
-(如果无法安装Chromium，只能尝试跳过此步直接运行，但极大率会因为缺失系统库而报错)
+（如果无法安装Chromium，只能尝试跳过此步直接运行，但极大率会因为缺失系统库而报错）
 
 ```bash
 # 给予脚本执行权限
@@ -245,7 +250,7 @@ pip install -r requirements.txt
 
 - **任务类型**：Shell 脚本
 - **任务名称**：雨云每日签到
-- **执行周期**：每天 08:00 (或其他您想要的时间)
+- **执行周期**：每天 08:00（或其他您想要的时间）
 - **脚本内容**：
 
 ```bash
@@ -321,6 +326,19 @@ http://192.168.1.1:8080
 
 ## 更新日志
 
+### 2026-12-29 (v3.7)
+
+- 修复低功耗 ARM / 低 CPU 配额设备页面加载超时（#14）：低功耗 Cortex-A55 在 `cpus: '0.3'` 配额下渲染进程跑不完页面 JS，而 `safe_get` 超时后用 `window.stop()`（同样需要渲染进程执行 JS）停加载，导致连续卡满 30s×2 并抛出 `Timed out receiving message from renderer`，被误判为网络或代理连接失败
+- 超时抢救改走浏览器层：优先调用 CDP `Page.stopLoading`（浏览器进程处理，不等渲染进程执行 JS），失败再回退 JS；检查 `readyState` 前将 script timeout 压到 12s，`finally` 恢复原超时；渲染进程仍无响应时明确报 `页面渲染无响应（本机 CPU/内存不足）`，`proxy_failed=False` 不再无意义换代理重试，也不再计入 `is_proxy_error`
+- 新增环境变量 `PAGE_LOAD_TIMEOUT`（默认 `auto`，原硬编码 `30s`）：不按核心数瞎猜（锐龙 9 一颗核和洋垃圾至强 / Cortex-A55 的一核完全不是一个算力），启动浏览器后直接在 V8 里跑固定整数循环实测真实 JS 执行耗时，与桌面 x86 参考基准对比算出算力系数，双向缩放页面超时——锐龙 9 等快核约 `20`~`25s`（原默认 30s/60s 不必要地等太久），老至强/弱核按比例放宽，范围 `20`~`180s`；跑分不可用时回退 `30s` 兜底，显式填数值则直接固定。同时显式设置 script timeout 为 `15s`（采纳 issue 中用户环境变量调超时的建议）
+- 超时覆盖到 Cap 验证码与元素等待链路（不只是 `driver.get`）：新增 `CAP_TIMEOUT`（默认 `auto`，控制 Cap PoW 计算 + 签到结果确认轮询窗口，替代原硬编码 60s，范围 `45`~`240s`）与 `TIMEOUT=auto`（元素等待/滑块超时基准 15s，范围 `15`~`45s`），Cap 触发按钮就绪等待也从固定 10s 改为按算力 `10`~`30s` 自适应（成功确认后都会立即跳出，不会因为上限长而多等）
+- 多账号并发 `MAX_WORKERS` 支持 `auto`（Docker compose 默认改为 `auto`）：综合容器 CPU 配额/可用核数、**采样 `/proc/stat` 扣除宿主机当前繁忙负载后的剩余核余量**（每个并发浏览器预留约 1.5 核）与内存预算（每实例预留约 600MB）计算并发数，上限 4 防同 IP 并发风控
+- 宝塔面板模式三同步适配：`run_bt.sh` 在无 `DISPLAY` 时自动用 `xvfb-run` 启动有头浏览器（`install_chromium.sh` 补装 `xvfb` 并优先装 `chromium` 避免 Ubuntu snap 过渡包）；显式指定 `CHROME_BIN` 时自动配对系统 `chromedriver`（支持 `CHROMEDRIVER_BIN` 指定路径），GitHub Actions 裸机运行逻辑保持不变
+- Docker 默认镜像源改为南京大学 GHCR 国内镜像 `ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest`，国内免代理直拉；新增 `GHCR_IMAGE` 环境变量可一行切回官方 `ghcr.io` 源；拉取项目默认使用国内 GitHub 加速镜像，并明确全部部署命令应在目标服务器 / NAS 上执行
+- 文档整理：精简模式一正文并将镜像构建、升级旧限额、切换官方 Chrome 镜像等说明收进常见问题；重写致谢章节，改为上游项目、代码贡献、问题反馈三张表格集中汇总
+- 新增 `LOW_RESOURCE_MODE=auto` 自适应：读取 cgroup v1/v2 CPU 配额与内存上限，Docker 内 CPU 配额 < 1 核或内存上限 ≤ 1536MB 时自动追加 `--disable-gpu`、`--disable-background-timer-throttling`、`--disable-backgrounding-occluded-windows`、`--disable-renderer-backgrounding`、`--renderer-process-limit=2`（实测降低渲染进程调度开销）；普通 VPS 默认不触发
+- `docker-compose.yml` **默认移除 `cpus` 硬上限**（原 `0.3` / `0.5`），改由 Linux 调度器按宿主机空闲核心动态分配（签到时吃满空闲核、空闲时自动归零），需要人为限流的用户可用 `docker-compose.override.yml` 覆盖；透传 `PAGE_LOAD_TIMEOUT` 与 `LOW_RESOURCE_MODE`；`diagnose_page_load_failure` 增加容器可用核数/CPU 配额/架构/内存上限、实测 CPU 算力系数、cgroup OOM kill 与 CPU 配额限流（`nr_throttled`）次数输出，诊断阶段 script timeout 压到 6s 防止诊断本身卡死
+
 ### 2026-12-28 (v3.6)
 
 - Docker 支持 ARM64 (aarch64) 多架构：基础镜像从仅支持 amd64 的 `selenium/standalone-chrome:4.15.0` 改为 `debian:trixie-slim` + Debian 官方 `chromium` / `chromium-driver`，同时支持 `linux/amd64` 与 `linux/arm64`（群晖 / 飞牛 NAS、树莓派、ARM VPS 可直接运行），镜像压缩体积从约 1GB 降至约 450MB
@@ -337,7 +355,7 @@ http://192.168.1.1:8080
 - 修复 Docker 部署无法启动浏览器：v3.3 起 `CLEAN_BROWSER` 默认开启后，Docker 镜像实际跑不起来——基础镜像启动 Xvfb 的 `entry_point.sh` 挂在 `Cmd` 上，被 Dockerfile 的 `CMD ["python3", "rainyun.py"]` 整段覆盖，容器内没有 X server，有头 Chrome 直接启动失败；镜像里的 `DISPLAY=:99` 又让脚本跳过告警，所以失败没有任何提示。现改为镜像自行启动 Xvfb 并等它就绪后再运行脚本，不依赖 `init` 进程转发信号。**Docker 用户升级需重新构建镜像**：`sudo docker compose up -d --build`
 - 新增推送渠道：Server酱（`SERVERCHAN_SENDKEY`，按 SendKey 前缀自动选择 Turbo / Server酱³ 端点）、企业微信群机器人（`WECOM_BOT_KEY`，`markdown_v2` 消息，上限 4096 字节）、自定义 Webhook（`WEBHOOK_URL`，支持 `$title` / `$content` / `$markdown` 占位符）
 - 新增 QQ 开放平台机器人推送（`QQ_BOT_*`）：发送 Markdown 报告，可附截图（上传到 QQ 素材库），群聊与单聊可同时发送
-- 新增通知账号备注 `RAINYUN_ACCOUNT_LABELS`，按账号顺序用 `|` 分隔；留空时通知显示雨云账号本身
+- 新增通知账号备注 `RAINYUN_ACCOUNT_LABELS`，按账号顺序用英文竖线分隔；留空时通知显示雨云账号本身
 - 定时模式改为启动后随机延迟 1-5 分钟执行首次签到，每日定时在 `SCHEDULE_TIME` 基础上随机延迟 0-15 分钟（`SCHEDULE_JITTER` 可调，设 `0` 关闭），避免每天固定时刻触发
 - 恢复 `docker-compose` 的 `rainyun-once` 单次运行服务：`sudo docker compose --profile once up rainyun-once`
 - 通知报告里的账号名做 HTML / Markdown 转义，备注含特殊字符也不会破坏排版
@@ -400,16 +418,16 @@ http://192.168.1.1:8080
 ### 2026-08-03 (v2.3)
 
 - 新增海外 IP 自动代理：海外环境（GitHub Actions、海外 VPS、Docker 等）被雨云拦截时，自动检测并抓取国内免费代理绕过拦截（基于改进版 freeproxy，找到可用即停，免配置）
-- 新增签到状态校验：点击领取奖励后轮询检查按钮是否变为"已完成"，检测验证码加载框（三个点）防止网络慢导致误判
+- 新增签到状态校验：点击领取奖励后轮询检查按钮是否变为“已完成”，检测验证码加载框（三个点）防止网络慢导致误判
 - 修复密码错误检测遗漏：密码错误时 toast 弹出后仅存在约 5 秒，但代码先等验证码超时后才检测，导致 toast 早已消失。改为验证码等待期间每 0.5 秒同时轮询 toast 错误提示，使用精确 XPath 定位 Vue-Toastification toast 元素，密码错误时秒级捕获
-- 修复签到按钮 XPath：去掉末尾 `/a`，签到完成后按钮变为"已完成"时不再抛 `NoSuchElementException`
-- 修复慢代理登录超时：用 `WebDriverWait` 轮询 URL 跳转替换固定 `sleep(5)`，最长等待 30 秒，避免代理慢导致误判"账号密码错误"
+- 修复签到按钮 XPath：去掉末尾 `/a`，签到完成后按钮变为“已完成”时不再抛 `NoSuchElementException`
+- 修复慢代理登录超时：用 `WebDriverWait` 轮询 URL 跳转替换固定 `sleep(5)`，最长等待 30 秒，避免代理慢导致误判“账号密码错误”
 - 修复重试代理复用：重试时复用上次代理 IP，避免换 IP 导致服务器 Cookie 失效进而被迫走密码登录
 - 修复截图并发竞争：多账号同秒截图时临时 PNG 文件名带账号标识，避免互相覆盖导致压缩失败
 - 修复截图压缩失败回退逻辑：压缩失败时不再回退原始 PNG（避免邮件体积过大），改为放弃截图
-- 优化登录失败诊断：区分"未配置账号密码"/"账号密码错误"/"跳转异常"，提示检查环境变量/GitHub Secrets
+- 优化登录失败诊断：区分“未配置账号密码”/“账号密码错误”/“跳转异常”，提示检查环境变量/GitHub Secrets
 - 修复签到失败时 Actions 仍显示绿色成功的问题（补 `sys.exit(1)`）
-- 精确化领取奖励按钮 xpath，避免误匹配"关注雨云"旁的同名按钮
+- 精确化领取奖励按钮 xpath，避免误匹配“关注雨云”旁的同名按钮
 - 推送通知响应超时从 10 秒延长到 30 秒
 
 ### 2026-03-30
@@ -451,32 +469,99 @@ http://192.168.1.1:8080
 
 ## 常见问题
 
+### Q: ARM 开发板 / 低内存设备报错 `Timed out receiving message from renderer` 或 `页面渲染无响应（本机 CPU/内存不足）`？
+
+这不是雨云连不上，也不是代理坏了，而是**浏览器渲染进程在本机没抢到足够的 CPU/内存**，Chromedriver 等不到渲染进程回包就抛了这个超时。排查顺序：
+
+1. **去掉容器 CPU 限额**：旧版 `docker-compose.yml` 给 `rainyun-once` 限了 `cpus: '0.3'`、`rainyun-schedule` 限了 `0.5`，在桌面 x86 上够用，但在 RK3566（Cortex-A55）这类低功耗 ARM 核上连 DOMContentLoaded 都跑不完。升级到 v3.7 的 compose（默认**不设 CPU 上限**，由调度器动态分配所有空闲核心），删掉本地 `docker-compose.override.yml` 里残留的 `cpus` 配置，再执行 `docker compose up -d` 重建容器。
+2. **超时自适应或手动调大**：`PAGE_LOAD_TIMEOUT`（页面加载）和 `CAP_TIMEOUT`（Cap PoW 与结果确认，范围 45~240s）默认都是 `auto`（启动时实测浏览器 JS 跑分，快核缩短、弱核/被限流机器放宽，日志里会打印 `CPU 实测性能: JS基准耗时 xx ms，算力系数 x.xx`）；若仍嫌短可在 `.env` 里显式设 `PAGE_LOAD_TIMEOUT=120`、`CAP_TIMEOUT=180`。
+3. **开启低资源参数**：`LOW_RESOURCE_MODE` 默认 `auto`（内存上限 ≤1536MB 或 CPU 配额 <1 核时自动开启），也可在 `.env` 显式设 `LOW_RESOURCE_MODE=true`。
+4. **检查是否 OOM、被限额限流或宿主机无 swap**：v3.7 超时时诊断日志会打印容器 CPU 配额、内存上限、`CPU配额限流`（`nr_throttled`）和 cgroup `OOM kill` 次数：
+   - `CPU配额限流` 次数持续上涨 → 容器 `cpus` 限额仍太紧（检查是否有旧的 compose 或 `docker-compose.override.yml` 残留 `cpus`）；
+   - `CPU配额限流` 为 0 但 `算力系数` 很低 → CPU 本身单核性能弱，代码已自动放宽超时，可用 `PAGE_LOAD_TIMEOUT` / `CAP_TIMEOUT` 再手动加余量；
+   - `oom_kill` 在增长 → 内存不够，把 `DOCKER_MEM_LIMIT` 调到 `1.5g` 并给开发板配置 swap。
+
+### Q: 日志里的 CPU 实测性能、算力系数、MAX_WORKERS=auto 是什么意思？为什么改了 `auto` 没生效？
+
+- **CPU 实测性能（算力系数）**：启动浏览器后在页面引擎（V8）里跑一段固定 JS 负载，与桌面 x86 参考基准对比得出的相对速度。约 `1.0` 为主流桌面单核水平，`>1` 更快（如锐龙 9），`<1` 偏弱（如老至强或 Cortex-A55，或被容器 CPU 限额拖慢）。它只是用来缩放超时秒数，**不代表给容器分配了几个核**。
+- **CPU 核心分配**：默认 compose **不设 `cpus` 上限**，容器能用多少核由 Linux 调度器按宿主机实时空闲情况自动分配；`MAX_WORKERS` 只管同时开几个浏览器签到（`auto` 时会先扣除宿主机当前繁忙 CPU 负载，再看内存预算，范围 1~4）。
+- **从旧版本升级后 `auto` 没生效？** 检查本地 `.env`：旧 `.env` 里如果已经写了 `TIMEOUT=30000` 或 `MAX_WORKERS=1` 这类固定数值，优先级高于代码默认的 `auto`。把对应行改成 `auto`（或删掉该行用默认值）后执行 `docker compose up -d` 重建容器即可。
+
+### Q: 从 v3.6 或更早版本升级 Docker 后，CPU 限额或超时配置没变化？
+
+`docker compose pull` 只更新镜像，不会改容器现有的资源限制；`up -d` 在 compose 配置没变时也不会重建容器。升级 v3.7 时请同步新的 `docker-compose.yml`（v3.7 默认移除了 `cpus` 硬上限），检查同目录 `docker-compose.override.yml` 里是否残留 `cpus`，然后在项目目录执行：
+
+```bash
+sudo docker compose up -d --force-recreate
+```
+
+重建后容器就会去掉旧的 0.3 / 0.5 核限额。若只是 `.env` 参数（如 `TIMEOUT`、`MAX_WORKERS`）未生效，检查其中是否写了固定数值覆盖了 `auto`，详见上方日志说明那条问答。
+
+### Q: git clone / git pull 连不上 GitHub 或很慢怎么办？
+
+默认拉取项目的命令走了国内 GitHub 加速镜像 `ghproxy.net`（已实测可正常 clone 本仓库并保留完整历史；备用可用 `gh-proxy.com`）。注意不要加 `--depth 1` 做浅克隆：后续 `git pull` 更新和仓库内置的 Fork 自动同步上游 workflow 都需要完整的提交历史。
+
+第三方镜像可能出现临时不可用、缓存延迟或完整历史包（约 18MB）下载较慢，遇到 clone / pull 失败或太慢时可以：
+
+- 确认命令是在**服务器 / NAS 的项目目录**里执行，先试一次 `git pull` 或重新 clone；
+- 服务器能直连 GitHub 或已配置 git 代理时，改用官方地址 `git clone https://github.com/LeapYa/Rainyun-Qiandao.git`（速度通常比免费加速镜像快），或对已有仓库执行 `git remote set-url origin https://github.com/LeapYa/Rainyun-Qiandao.git` 切回官方源；
+- 切回官方源后仍是同一个仓库，后续 `git pull` 不会丢失已修改的 `.env` 和本地文件。
+
+### Q: Docker 镜像源怎么选？和 ghcr.io 有什么区别？
+
+**默认使用国内镜像 `ghcr.nju.edu.cn`**
+
+v3.7 起 `docker-compose.yml` 默认拉取 `ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest`（南京大学 GHCR 镜像站），国内网络可直接 `docker compose pull`，无需代理或本地编译。实测该镜像与官方 `ghcr.io` 的镜像清单摘要一致，且 `linux/amd64` 与 `linux/arm64` 双架构齐全；它是第三方公益镜像站，可能有同步延迟或临时限流。
+
+- **切回官方 `ghcr.io` 源**：海外服务器、需要第一时间拿到 GitHub Actions 刚推送的版本，或国内镜像站临时不可用时，在 `.env` 中设置 `GHCR_IMAGE=ghcr.io/leapya/rainyun-qiandao:latest`，再执行 `sudo docker compose pull && sudo docker compose up -d`。官方源由 Actions 直接推送、最权威且无第三方依赖，但国内直连时镜像层会跳转到 `pkg-containers.githubusercontent.com`，实测大层下载很慢甚至超时。
+- **关于 `ghcr.m.daocloud.io`**：DaoCloud 的公共镜像站有项目白名单限制，实测拉取本仓库镜像会返回 `not in the allowlist`（未加入白名单），因此不推荐。
+- 不想改 `.env` 也可以在 `docker-compose.override.yml` 中覆盖对应服务的 `image`，长期生效且不影响 `git pull`。
+
+**本地编译源码（不走预构建镜像）**
+
+本地编译走 `docker-compose.yml` 保留的 `build: .` 回退，在 compose 目录执行 `sudo docker compose up -d --build` 即可。本地构建使用 `debian:trixie-slim` 加 Debian 官方 `chromium` 与 `chromium-driver`（压缩体积约 450MB），apt 和 pip 默认走清华源，无需访问 GitHub 或 Google 下载浏览器。
+
+本地编译只需先从 Docker Hub 拉约 28.5MB 的基础镜像 `debian:trixie-slim`：
+- 常规做法是给 Docker 配置镜像加速器。
+- 如果 `auth.docker.io` 连接 EOF 拉不动，可先用可用的公共镜像代理拉取再改成本地同名标签（实测 DaoCloud 的 Docker Hub 代理可用）：
+
+  ```bash
+  docker pull docker.m.daocloud.io/library/debian:trixie-slim
+  docker tag docker.m.daocloud.io/library/debian:trixie-slim debian:trixie-slim
+  sudo docker compose up -d --build
+  ```
+
+
+### Q: Chromium 下 Cap 验证码不通过，如何切换回官方 Chrome 镜像？
+
+仓库备了 `Dockerfile.selenium`（基于 `selenium/standalone-chrome:4.55.0` 多架构镜像，约 1GB）。把 `docker-compose.yml` 中对应服务的 `build: .` 改为 `build: { context: ., dockerfile: Dockerfile.selenium }`，然后执行 `sudo docker compose up -d --build` 在本地构建运行即可。
+
 ### Q: 青龙面板也跑在 Docker 里，v3.6 换了 Dockerfile 会影响青龙吗？
 
 不会。青龙容器虽然基于 Docker，但签到用的是**青龙镜像自身的 Python 环境**直接运行 `rainyun.py`（依赖装在青龙容器内，浏览器用 `apt` 装 Chromium），**不使用本项目的 `Dockerfile` 或 `docker-compose.yml`**。因此镜像基础层更换为 `debian:trixie-slim` 对青龙无影响，`requirements.txt` 未改动，原 `xvfb-run` / `task` 任务命令和环境变量保持不变。同步代码后照常运行即可。
 
-### Q: GitHub Actions / 海外 VPS 环境下签到失败，提示"代理过慢导致登录超时"或浏览器显示 This site can't be reached？
+### Q: GitHub Actions / 海外 VPS 环境下签到失败，提示“代理过慢导致登录超时”或浏览器显示 This site can't be reached？
 
 雨云于 2026 年 8 月更新了海外 IP 拦截策略，海外环境（GitHub Actions、海外 VPS、Docker 等）访问 `app.rainyun.com` 会被拒绝连接。程序会自动检测拦截并抓取国内免费代理绕过。免费代理质量参差不齐，慢代理可能导致登录请求未在 30 秒内完成。程序会自动标记失败代理并换新代理重试，最多重试 3 次。如果所有代理都太慢，可以尝试：
 
 - 重新触发一次运行（每次抓取的代理不同）
 - 自行配置优质代理（设置环境变量 `HTTP_PROXY` / `HTTPS_PROXY`）
 
-### Q: 提示"账号或密码错误"但我的密码没问题？
+### Q: 提示“账号或密码错误”但我的密码没问题？
 
 请先到 [雨云登录页](https://app.rainyun.com/auth/login) 手动登录确认账号密码是否正确。如果手动登录正常但签到仍报错，请提 [Issue](https://github.com/LeapYa/Rainyun-Qiandao/issues)。
 
-### Q: 日志显示"代理过慢"但实际上是密码错误？
+### Q: 日志显示“代理过慢”但实际上是密码错误？
 
-代理太慢时，登录 API 请求无法完成，页面既不跳转也不弹出错误提示，程序无法区分是代理问题还是密码问题。只有代理够快时，API 返回 400 后页面才会弹出 toast 错误提示，程序才能捕获并报告"账号或密码错误"。这种情况下多试几次（或换好代理）就能看到真正的错误原因。
+代理太慢时，登录 API 请求无法完成，页面既不跳转也不弹出错误提示，程序无法区分是代理问题还是密码问题。只有代理够快时，API 返回 400 后页面才会弹出 toast 错误提示，程序才能捕获并报告“账号或密码错误”。这种情况下多试几次（或换好代理）就能看到真正的错误原因。
 
-### Q: 提示"未配置雨云账号密码"？
+### Q: 提示“未配置雨云账号密码”？
 
 说明 `RAINYUN_USERNAME` 或 `RAINYUN_PASSWORD` 环境变量为空。请按 [食用方法](#食用方法) 中的步骤配置 GitHub Secrets。
 
 ### Q: 签到成功但 Actions 显示红色失败？
 
-这通常是因为签到过程中出现了非致命异常（如截图保存失败），但签到本身已成功。查看日志中是否有"签到成功"字样即可确认。如果确实签到失败，日志会明确标注失败原因。
+这通常是因为签到过程中出现了非致命异常（如截图保存失败），但签到本身已成功。查看日志中是否有“签到成功”字样即可确认。如果确实签到失败，日志会明确标注失败原因。
 
 ### Q: 报错 `NoSuchElementException` / `TimeoutException`，提示找不到元素或等待超时？
 
@@ -492,40 +577,57 @@ GitHub 对 Fork 仓库的定时任务有限制，需要手动激活：
 2. 点击 **I understand my workflows, go ahead and enable**
 3. 首次需要手动触发一次运行，之后定时任务才会生效
 
-另外注意：GitHub 规定**公开仓库 60 天内没有 commit 推送，会自动禁用 scheduled workflow**（定时签到每天在跑也不算"仓库活动"，只有提交才算）。被禁用前 GitHub 会发邮件提醒，届时到 Actions 页面手动 **Enable** 即可恢复。本项目已内置仓库保活机制（最后提交距今 ≥45 天时自动推送 keepalive 提交），只要定时任务还在正常运行就不会触线；若你的 Fork 停用过，手动 Enable 一次后保活机制会继续生效。
+另外注意：GitHub 规定**公开仓库 60 天内没有 commit 推送，会自动禁用 scheduled workflow**（定时签到每天在跑也不算仓库活动，只有提交才算）。被禁用前 GitHub 会发邮件提醒，届时到 Actions 页面手动 **Enable** 即可恢复。本项目已内置仓库保活机制（最后提交距今 ≥45 天时自动推送 keepalive 提交），只要定时任务还在正常运行就不会触线；若你的 Fork 停用过，手动 Enable 一次后保活机制会继续生效。
 
 ### Q: Fork 后还需要手动 Sync fork 获取更新吗？
 
-v3.1 起不需要。仓库内置「同步上游仓库」workflow，每天北京时间 6:30 自动检查上游并合并更新到你的 Fork（你本地的修改在冲突时优先保留）。唯一的例外：v3.1 之前 Fork 的老仓库还没有这个 workflow，需手动 Sync fork 一次把 v3.1 拉下来，之后即全自动。
+v3.1 起不需要。仓库内置同步上游仓库 workflow，每天北京时间 6:30 自动检查上游并合并更新到你的 Fork（你本地的修改在冲突时优先保留）。唯一的例外：v3.1 之前 Fork 的老仓库还没有这个 workflow，需手动 Sync fork 一次把 v3.1 拉下来，之后即全自动。
 
 需要知道的几点：
 
 - Fork 出来的仓库 workflow 默认是禁用的，要到 Actions 页面点一次 **Enable** 才会开始同步。
 - 本地提交如果都已包含在上游（按 patch-id 判定），且工作树与上游完全一致，workflow 会直接对齐上游，不需要手动操作；此时只重写历史，不会改动任何文件内容。
 - 本地分叉提交的作者如果全部来自上游（说明本地没有你自己的改动，只是持有上游旧版本），也会对齐到上游并给出警告；如果作者是你自己，则保留本地改动、只合并上游更新。
-- 「冲突时优先保留本地」意味着上游对同一处代码的修复合不进你的 Fork：同步会显示成功，但你运行的仍是自己那一版，此时 workflow 会列出没合进来的上游改动。
+- 冲突时优先保留本地意味着上游对同一处代码的修复合不进你的 Fork：同步会显示成功，但你运行的仍是自己那一版，此时 workflow 会列出没合进来的上游改动。
 - 如果你的 PR 被上游 squash 合并，你的提交不会出现在上游历史里，之后同步无法快进、只能走冲突保留本地那条路，上游后续改动同样可能合不进来。
 - 上游历史被重写过的老 Fork 与上游没有共同祖先，同步会直接失败，并在日志里给出两种手动处理命令。
 - 自动合并或推送失败时 workflow 会标红并给你发邮件（见 Actions 页面），不会静默跳过。
 
-同步失败、或想彻底对齐上游时，到 Actions 页面手动触发「同步上游仓库」并勾选 **force_sync**：会丢弃本地 main 的所有改动、强制对齐上游，有本地修改请先备份。
+同步失败、或想彻底对齐上游时，到 Actions 页面手动触发同步上游仓库并勾选 **force_sync**：会丢弃本地 main 的所有改动、强制对齐上游，有本地修改请先备份。
 
-### Q: 点了「500 积分」后一直停在弹窗 / 日志显示“等待签到完成中...”？
+### Q: 点了“500 积分”后一直停在弹窗 / 日志显示“等待签到完成中...”？
 
 雨云签到已改用 Cap 验证码，Cap 会检测 Selenium 的 `cdc_`、`navigator.webdriver` 以及 stealth/指纹篡改。`CLEAN_BROWSER` 默认开启（Docker 镜像自行启动 Xvfb，Actions 用 `xvfb-run`），无需设置；VPS/青龙等无桌面 Linux 只需用 `xvfb-run` 运行。旧模式（headless + stealth + 指纹）已无法通过 Cap，该变量仅在调试对比时设为 `false`。
 
 ## 致谢
 
-本项目基于 [Rainyun-Qiandao](https://github.com/SerendipityR-2022/Rainyun-Qiandao) 开发，感谢原作者的开源贡献。
+感谢以下开源项目、贡献者与反馈者的支持。
 
-验证码识别模块（ICR）移植自上游仓库，其思路源自 [RainyunCheckIn@FalseHappiness](https://github.com/FalseHappiness/RainyunCheckIn)，在此一并感谢。
+**上游与参考项目**
 
-每日签到奖励选择功能（`DAILY_REWARD`）由 [@3259006402](https://github.com/3259006402) 在 [PR #4](https://github.com/LeapYa/Rainyun-Qiandao/pull/4) 贡献，感谢其提交。
+| 项目 | 作者 | 关联说明 |
+| --- | --- | --- |
+| [Rainyun-Qiandao](https://github.com/SerendipityR-2022/Rainyun-Qiandao) | [@SerendipityR-2022](https://github.com/SerendipityR-2022) | 本项目上游与开发基础 |
+| [RainyunCheckIn](https://github.com/FalseHappiness/RainyunCheckIn) | [@FalseHappiness](https://github.com/FalseHappiness) | 验证码识别模块（ICR）思路来源，经上游移植引入 |
+| [freeproxy](https://github.com/CharlesPikachu/freeproxy) | [@CharlesPikachu](https://github.com/CharlesPikachu) | 免费代理源选取参考 |
 
-Docker 容器内缺少 X server 的根因定位（基础镜像启动 Xvfb 的 `entry_point.sh` 挂在 Cmd 上，被 Dockerfile 的 CMD 覆盖）、QQ 开放平台机器人推送（`QQBotProvider`，含截图上传与素材清理）、通知账号备注（`RAINYUN_ACCOUNT_LABELS`）及报告内容的 HTML/Markdown 转义，由 [@qiuxtao](https://github.com/qiuxtao) 在 [PR #8](https://github.com/LeapYa/Rainyun-Qiandao/pull/8) 贡献，感谢其提交。
+**代码贡献**
+
+| 贡献者 | 贡献内容 | 链接 |
+| --- | --- | --- |
+| [@3259006402](https://github.com/3259006402) | 每日签到奖励选择（`DAILY_REWARD`） | [PR #4](https://github.com/LeapYa/Rainyun-Qiandao/pull/4) |
+| [@qiuxtao](https://github.com/qiuxtao) | QQ 开放平台机器人推送（含截图上传与素材清理）、通知账号备注（`RAINYUN_ACCOUNT_LABELS`）、报告 HTML/Markdown 转义，以及 Docker 缺少 X server 根因定位 | [PR #8](https://github.com/LeapYa/Rainyun-Qiandao/pull/8) |
+
+**问题反馈与建议**
+
+| 反馈者 | 反馈或建议内容 | 链接 |
+| --- | --- | --- |
+| [@zizaiweiwo](https://github.com/zizaiweiwo) | 反馈签到页面结构改动并指出新按钮位置 | [issue #3](https://github.com/LeapYa/Rainyun-Qiandao/issues/3) |
+| [@acmsz](https://github.com/acmsz) | 反馈 ARM64 设备部署需求，推动多架构支持 | [issue #13](https://github.com/LeapYa/Rainyun-Qiandao/issues/13) |
+| [@CHminggao](https://github.com/CHminggao) | 反馈低功耗 ARM 设备超时问题并提出超时时间环境变量化的建议 | [issue #14](https://github.com/LeapYa/Rainyun-Qiandao/issues/14) |
 
 > [!NOTE]
-> **免责声明与致谢**
+> **免责声明与使用须知**
 >
 > - ⚠️ 本项目仅供技术交流与学习参考，请严格遵守相关法律法规，切勿将其用于任何商业或非法用途。
 > - 🚫 将本项目分享到任何雨云官方相关讨论社区/群组是极其不明智的行为，请不要这么做！

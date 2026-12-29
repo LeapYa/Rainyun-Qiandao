@@ -52,6 +52,15 @@ echo "使用 Python: $PYTHON_CMD"
 
 # 运行签到脚本
 # 使用 -u 参数禁用缓冲，确保日志实时输出
-$PYTHON_CMD -u rainyun.py
+# CLEAN_BROWSER 默认开启有头浏览器：无 DISPLAY 时自动用 xvfb-run 提供虚拟显示
+if [ -z "$DISPLAY" ] && command -v xvfb-run > /dev/null 2>&1; then
+    echo "未检测到 DISPLAY，使用 xvfb-run 启动虚拟显示运行"
+    xvfb-run -a -s "-screen 0 1280x1024x24" "$PYTHON_CMD" -u rainyun.py
+else
+    if [ -z "$DISPLAY" ]; then
+        echo "警告：未检测到 DISPLAY 且未安装 xvfb，有头浏览器可能无法启动（可执行 sudo apt-get install -y xvfb 安装）"
+    fi
+    "$PYTHON_CMD" -u rainyun.py
+fi
 
 echo "执行结束"

@@ -2285,8 +2285,8 @@ def run_all_accounts():
 
     # 从环境变量获取最大重试次数，默认为2
     max_retries = int(os.getenv("CHECKIN_MAX_RETRIES", "2"))
-    # 并发相关配置
-    max_workers = int(os.getenv("MAX_WORKERS", "3"))
+    # 并发相关配置（默认 auto：按可用核数扣除宿主机负载 + 内存预算计算，上限 4）
+    max_workers = get_max_workers()
     stagger_delay = int(os.getenv("MAX_DELAY", "15"))  # 账号间错开启动时间（秒）
     
     accounts, account_labels = parse_accounts()
@@ -2537,6 +2537,349 @@ def run_all_accounts():
     return success_count > 0
 
 
+DEFAULT_PAGE_LOAD_TIMEOUT = 30
+MIN_PAGE_LOAD_TIMEOUT = 20
+MAX_PAGE_LOAD_TIMEOUT = 180
+# V8 整数基准在容器内主流桌面 x86 单核（Zen3/Ryzen5 级，Chromium Xvfb 实测约 150ms）上的参考耗时（ms）
+CPU_BENCH_REF_MS = 150.0
+CPU_BENCH_ITERATIONS = 20000000
+SCRIPT_TIMEOUT = 15
+RENDERER_UNRESPONSIVE_KEYWORDS = (
+    "渲染进程无响应",
+    "Timed out receiving message from renderer",
+)
+
+
+def is_renderer_unresponsive_error(error_msg):
+    """判断异常是否属于渲染进程超时/无响应（本机 CPU/内存不足，而非网络或代理失败）。"""
+    msg = str(error_msg or "")
+    return any(kw in msg for kw in RENDERER_UNRESPONSIVE_KEYWORDS)
+
+
+def measure_browser_cpu_factor(driver):
+    """在当前浏览器的 V8 里跑固定整数负载测真实算力系数（相对桌面 x86 参考核，越大越快）。
+
+    相比 cgroup CPU 配额或核心数，直接测 JS 执行速度能同时反映单核性能（如锐龙9 vs 洋垃圾至强 vs A55）
+    和 cgroup 配额节流（配额小会拉长 performance.now() 墙钟耗时）。结果缓存在 driver 实例上，失败返回 None。
+    """
+    cached = getattr(driver, "_rainyun_cpu_factor", None)
+    if cached is not None:
+        return cached
+    prev_script_timeout = SCRIPT_TIMEOUT
+    try:
+        try:
+            prev_script_timeout = driver.timeouts.script or SCRIPT_TIMEOUT
+        except Exception:
+            pass
+        driver.set_script_timeout(15)
+        js = """
+        function bench(n) {
+          let x = 123456789 | 0;
+          const t0 = performance.now();
+          for (let i = 0; i < n; i++) {
+            x = (Math.imul(x ^ (x >>> 15), 2246822519) + i) | 0;
+            x ^= (x >>> 13);
+          }
+          return performance.now() - t0;
+        }
+        const n = arguments[0];
+        bench(Math.floor(n / 2));
+        const r1 = bench(n), r2 = bench(n);
+        return Math.min(r1, r2);
+        """
+        ms = driver.execute_script(js, CPU_BENCH_ITERATIONS)
+        ms = float(ms)
+        if ms <= 0:
+            return None
+        factor = round(CPU_BENCH_REF_MS / ms, 4)
+        driver._rainyun_cpu_factor = factor
+        driver._rainyun_cpu_bench_ms = round(ms, 1)
+        return factor
+    except Exception as e:
+        logger.debug(f"浏览器 CPU 基准测试不可用，回退 cgroup/架构估算: {e}")
+        return None
+    finally:
+        try:
+            driver.set_script_timeout(prev_script_timeout)
+        except Exception:
+            pass
+
+
+def _scale_timeout_by_cpu(base_seconds, min_seconds, max_seconds, driver=None, cpu_factor=None):
+    """按浏览器实测 CPU 算力系数缩放超时：算力越弱给的时间越长，结果取整并夹在 [min, max]。"""
+    if cpu_factor is None and driver is not None:
+        try:
+            cpu_factor = measure_browser_cpu_factor(driver)
+        except Exception:
+            cpu_factor = None
+    value = float(base_seconds)
+    if cpu_factor is not None and cpu_factor > 0:
+        value = base_seconds / cpu_factor
+    value = max(float(min_seconds), min(float(max_seconds), value))
+    return int(round(value))
+
+
+def get_page_load_timeout(driver=None, limits=None, cpu_factor=None):
+    """页面加载超时（秒）。显式数值优先；auto/未设时按实测 CPU 算力缩放（基准 25s，快核最低 20s，弱核最高 180s）。"""
+    raw = os.getenv("PAGE_LOAD_TIMEOUT", "auto").strip().lower()
+    if raw and raw != "auto":
+        try:
+            value = float(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+        logger.warning(f"无效的 PAGE_LOAD_TIMEOUT={raw!r}，回退为自适应超时")
+
+    if cpu_factor is None and driver is not None:
+        cpu_factor = measure_browser_cpu_factor(driver)
+    if cpu_factor is not None and cpu_factor > 0:
+        return _scale_timeout_by_cpu(25, MIN_PAGE_LOAD_TIMEOUT, MAX_PAGE_LOAD_TIMEOUT, cpu_factor=cpu_factor)
+
+    # 无实测系数时的兜底（保持接近原 30s 行为，不再盲目拉长）
+    return DEFAULT_PAGE_LOAD_TIMEOUT
+
+
+def get_element_timeout(driver=None):
+    """WebDriverWait 元素等待与腾讯滑块超时（秒）。TIMEOUT 显式给毫秒值时换算后优先；auto 时基准 15s，范围 15~45s。"""
+    raw = os.getenv("TIMEOUT", "auto").strip().lower()
+    if raw and raw != "auto":
+        try:
+            ms = float(raw)
+            if ms > 0:
+                return max(1, int(ms // 1000))
+        except ValueError:
+            pass
+        logger.warning(f"无效的 TIMEOUT={raw!r}，回退为自适应元素超时")
+    return _scale_timeout_by_cpu(15, 15, 45, driver=driver)
+
+
+def get_cap_verify_timeout(driver=None, cpu_factor=None):
+    """Cap PoW 计算 + 签到结果确认的最长轮询秒数。CAP_TIMEOUT 显式数值优先；auto 时基准 60s，范围 45~240s。"""
+    raw = os.getenv("CAP_TIMEOUT", "auto").strip().lower()
+    if raw and raw != "auto":
+        try:
+            value = float(raw)
+            if value > 0:
+                return int(round(value))
+        except ValueError:
+            pass
+        logger.warning(f"无效的 CAP_TIMEOUT={raw!r}，回退为自适应超时")
+    return _scale_timeout_by_cpu(60, 45, 240, driver=driver, cpu_factor=cpu_factor)
+
+
+def get_cap_trigger_timeout(driver=None):
+    """等待 Cap widget 的触发按钮从 disabled 变为可点击的秒数（auto 基准 10s，范围 10~30s）。"""
+    return _scale_timeout_by_cpu(10, 10, 30, driver=driver)
+
+
+def _read_proc_cpu_times():
+    """读取 /proc/stat 首行聚合 CPU 时间片，返回 (total, idle+iowait)，非 Linux 返回 None。"""
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            vals = [int(x) for x in f.readline().split()[1:]]
+        idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+        return sum(vals), idle
+    except Exception:
+        return None
+
+
+def estimate_host_busy_ratio(sample_seconds=0.2):
+    """估算宿主机当前 CPU 繁忙占比（0~1）。优先采样 /proc/stat 0.2s，不可用时回退 1 分钟 loadavg。"""
+    t1 = _read_proc_cpu_times()
+    if t1 is not None and sample_seconds > 0:
+        time.sleep(sample_seconds)
+        t2 = _read_proc_cpu_times()
+        if t2 is not None and t2[0] > t1[0]:
+            busy = 1.0 - max(0.0, (t2[1] - t1[1]) / (t2[0] - t1[0]))
+            return min(max(busy, 0.0), 1.0)
+    try:
+        cpus = os.cpu_count() or 1
+        return min(max(os.getloadavg()[0] / cpus, 0.0), 1.0)
+    except Exception:
+        return 0.0
+
+
+def get_available_memory_mb(limits):
+    """容器内存预算：优先 cgroup 内存上限，否则读宿主机 MemAvailable。"""
+    if limits.get("memory_limit_mb") is not None:
+        return float(limits["memory_limit_mb"])
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024.0
+    except Exception:
+        pass
+    return None
+
+
+def get_max_workers(limits=None, busy_ratio=None):
+    """最大并发账号数。MAX_WORKERS 显式整数优先；auto 时按「可用核数扣除宿主机负载」和内存预算计算（上限 4 防风控）。"""
+    raw = os.getenv("MAX_WORKERS", "auto").strip().lower()
+    if raw and raw != "auto":
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            logger.warning(f"无效的 MAX_WORKERS={raw!r}，回退为 auto")
+    if limits is None:
+        limits = get_container_resource_limits()
+    if busy_ratio is None:
+        busy_ratio = estimate_host_busy_ratio()
+    allowed_cpus = float(limits.get("host_cpus") or os.cpu_count() or 1)
+    cpu_quota = limits.get("cpu_quota")
+    budget_cores = min(allowed_cpus, cpu_quota) if cpu_quota is not None else allowed_cpus
+    # 扣除宿主机其他进程当前已占用的 CPU 负载，剩余余量给浏览器并发
+    headroom_cores = max(0.5, budget_cores * (1.0 - busy_ratio))
+    cpu_workers = max(1, int(headroom_cores / 1.5))
+    mem_mb = get_available_memory_mb(limits)
+    mem_workers = max(1, int(mem_mb / 600)) if mem_mb else cpu_workers
+    workers = max(1, min(cpu_workers, mem_workers, 4))
+    logger.info(
+        f"MAX_WORKERS=auto → 并发数 {workers}（预算CPU {budget_cores:g} 核，宿主机当前繁忙 {busy_ratio*100:.0f}%，"
+        f"扣除负载后余量 {headroom_cores:.1f} 核；内存预算 {mem_mb:g} MB）"
+        if mem_mb else
+        f"MAX_WORKERS=auto → 并发数 {workers}（预算CPU {budget_cores:g} 核，宿主机当前繁忙 {busy_ratio*100:.0f}%，扣除负载后余量 {headroom_cores:.1f} 核）"
+    )
+    return workers
+
+
+def _is_running_in_container():
+    if os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv"):
+        return True
+    try:
+        with open("/proc/1/cgroup", "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        return any(k in content for k in ("docker", "containerd", "kubepods", "podman"))
+    except Exception:
+        return False
+
+
+def get_container_resource_limits(cgroup_root="/sys/fs/cgroup"):
+    """读取 cgroup v1/v2 的 CPU 配额（核）与内存上限（MB），无限制时对应值为 None。"""
+    def _read(rel_paths):
+        for rel in rel_paths:
+            path = os.path.join(cgroup_root, rel)
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    return f.read().strip()
+            except OSError:
+                continue
+        return None
+
+    cpu_quota = None
+    cpu_max = _read(["cpu.max"])
+    if cpu_max:
+        parts = cpu_max.split()
+        if len(parts) >= 2 and parts[0] != "max":
+            try:
+                quota_us, period_us = int(parts[0]), int(parts[1])
+                if quota_us > 0 and period_us > 0:
+                    cpu_quota = round(quota_us / period_us, 3)
+            except ValueError:
+                pass
+    if cpu_quota is None:
+        quota_raw = _read(["cpu/cpu.cfs_quota_us", "cpu,cpuacct/cpu.cfs_quota_us"])
+        period_raw = _read(["cpu/cpu.cfs_period_us", "cpu,cpuacct/cpu.cfs_period_us"])
+        try:
+            quota_us = int(quota_raw) if quota_raw is not None else -1
+            period_us = int(period_raw) if period_raw is not None else 100000
+            if quota_us > 0 and period_us > 0:
+                cpu_quota = round(quota_us / period_us, 3)
+        except ValueError:
+            pass
+
+    memory_limit_mb = None
+    mem_raw = _read(["memory.max", "memory/memory.limit_in_bytes"])
+    if mem_raw and mem_raw != "max":
+        try:
+            mem_bytes = int(mem_raw)
+            # cgroup v1 不限内存时常返回接近 int64 上限的哨兵值
+            if 0 < mem_bytes < (1 << 60):
+                memory_limit_mb = round(mem_bytes / (1024 * 1024), 1)
+        except ValueError:
+            pass
+
+    oom_kills = None
+    events = _read(["memory.events", "memory/memory.events"])
+    if events:
+        for line in events.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0] == "oom_kill":
+                try:
+                    oom_kills = int(fields[1])
+                except ValueError:
+                    pass
+
+    # cgroup CPU 被配额限流的次数：>0 说明确实在撞 cpus 上限，而不是单纯 CPU 本身慢
+    cpu_throttled = None
+    cpu_stat = _read(["cpu.stat", "cpu/cpu.stat"])
+    if cpu_stat:
+        for line in cpu_stat.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0] == "nr_throttled":
+                try:
+                    cpu_throttled = int(fields[1])
+                except ValueError:
+                    pass
+
+    try:
+        host_cpus = len(os.sched_getaffinity(0))
+    except AttributeError:
+        host_cpus = os.cpu_count() or 1
+    import platform
+
+    return {
+        "in_docker": _is_running_in_container(),
+        "cpu_quota": cpu_quota,
+        "memory_limit_mb": memory_limit_mb,
+        "oom_kills": oom_kills,
+        "cpu_throttled": cpu_throttled,
+        "host_cpus": host_cpus,
+        "arch": platform.machine(),
+    }
+
+
+def should_use_low_resource_mode(limits=None):
+    """LOW_RESOURCE_MODE=auto（默认）：Docker 内 CPU 配额 <1 核或内存上限 ≤1536MB 时启用低资源参数。"""
+    mode = os.getenv("LOW_RESOURCE_MODE", "auto").strip().lower()
+    if mode in ("true", "1", "yes", "on"):
+        return True
+    if mode in ("false", "0", "no", "off"):
+        return False
+    if limits is None:
+        limits = get_container_resource_limits()
+    if limits.get("in_docker"):
+        cpu_quota = limits.get("cpu_quota")
+        mem_mb = limits.get("memory_limit_mb")
+        if cpu_quota is not None and cpu_quota < 1.0:
+            return True
+        if mem_mb is not None and mem_mb <= 1536:
+            return True
+    return False
+
+
+def describe_container_resources(limits=None):
+    """生成一行可读的容器资源与低资源模式说明，用于启动日志和超时诊断。"""
+    if limits is None:
+        limits = get_container_resource_limits()
+    cpu_quota = limits.get("cpu_quota")
+    mem_mb = limits.get("memory_limit_mb")
+    cpu_str = f"{cpu_quota:g} 核" if cpu_quota is not None else "不限"
+    mem_str = f"{mem_mb:g} MB" if mem_mb is not None else "不限"
+    oom_str = str(limits["oom_kills"]) if limits.get("oom_kills") is not None else "未知"
+    mode_str = "开启" if should_use_low_resource_mode(limits) else "关闭"
+    host_cpus = limits.get("host_cpus") or "?"
+    arch = limits.get("arch") or "?"
+    throttled = limits.get("cpu_throttled")
+    throttle_str = f", CPU配额限流={throttled}次" if throttled is not None else ""
+    return (
+        f"Docker内={'是' if limits.get('in_docker') else '否'}({arch}), "
+        f"CPU可用/配额={host_cpus}核/{cpu_str}, 内存上限={mem_str}, cgroup OOM kill={oom_str}{throttle_str}, "
+        f"低资源参数={mode_str} (LOW_RESOURCE_MODE={os.getenv('LOW_RESOURCE_MODE', 'auto')})"
+    )
+
+
 def init_selenium(account_id: str, proxy: str = None):
     """
     初始化 Selenium WebDriver
@@ -2566,7 +2909,22 @@ def init_selenium(account_id: str, proxy: str = None):
     # 页面加载策略用 eager：DOMContentLoaded 即返回，不等慢子资源挂起卡满超时造成假失败；
     # 后续流程靠 WebDriverWait 等元素渲染，不依赖 load 事件
     ops.page_load_strategy = "eager"
-    
+
+    # 低资源/低 CPU 配额自适应参数：减少后台节流与多渲染进程竞争，降低渲染进程被饿死的概率
+    limits = get_container_resource_limits()
+    low_resource = should_use_low_resource_mode(limits)
+    logger.info(f"容器资源探测: {describe_container_resources(limits)}")
+    if low_resource:
+        for arg in (
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+            "--renderer-process-limit=2",
+        ):
+            ops.add_argument(arg)
+        if "--disable-gpu" not in ops.arguments:
+            ops.add_argument("--disable-gpu")
+
     # 配置代理
     if proxy:
         ops.add_argument(f"--proxy-server=http://{proxy}")
@@ -2590,7 +2948,8 @@ def init_selenium(account_id: str, proxy: str = None):
     if linux:
         if not clean_browser:
             ops.add_argument("--headless")
-            ops.add_argument("--disable-gpu")
+            if "--disable-gpu" not in ops.arguments:
+                ops.add_argument("--disable-gpu")
         elif not os.environ.get("DISPLAY"):
             logger.warning("CLEAN_BROWSER 在 Linux 下需要 DISPLAY/Xvfb，Chrome 可能无法启动")
 
@@ -2607,29 +2966,47 @@ def init_selenium(account_id: str, proxy: str = None):
                     break
 
         # 检测 ChromeDriver 路径
-        # 仅 Docker 使用固定路径 /usr/bin/chromedriver；Actions runner 预装的同名文件
-        # 版本与 setup-chrome 装的 Chrome 不一致，故仅 /.dockerenv 存在时才用
-        chromedriver_path = "/usr/bin/chromedriver"
-        if not os.path.exists(chromedriver_path) and os.path.exists("/usr/local/bin/chromedriver"):
-            chromedriver_path = "/usr/local/bin/chromedriver"
+        # Docker 或用户显式指定了 CHROME_BIN（如宝塔自定义 chromium）时配对系统 chromedriver；
+        # 其他裸机场景（Actions runner 预装的 chromedriver 与 setup-chrome 的 Chrome 版本不一致）仍交给 Selenium Manager
+        chromedriver_path = os.environ.get("CHROMEDRIVER_BIN", "").strip()
+        if not chromedriver_path or not os.path.exists(chromedriver_path):
+            chromedriver_path = "/usr/bin/chromedriver"
+            if not os.path.exists(chromedriver_path) and os.path.exists("/usr/local/bin/chromedriver"):
+                chromedriver_path = "/usr/local/bin/chromedriver"
 
-        if os.path.exists("/.dockerenv") and os.path.exists(chromedriver_path):
-            logger.info(f"使用 Docker 镜像的 ChromeDriver: {chromedriver_path}")
+        use_system_driver = os.path.exists("/.dockerenv") or bool(os.environ.get("CHROME_BIN"))
+        if use_system_driver and os.path.exists(chromedriver_path):
+            logger.info(f"使用指定/系统浏览器配套的 ChromeDriver: {chromedriver_path}")
             service = Service(chromedriver_path)
         else:
             logger.info("使用 Selenium Manager 自动管理 ChromeDriver")
             service = Service()
         
         driver = webdriver.Chrome(service=service, options=ops)
-        # 限制页面加载时间：慢代理下防止 driver.get() 无限阻塞
-        driver.set_page_load_timeout(30)
+        # 实测浏览器 V8 算力（自动包含单核强弱与 cgroup 节流影响），用于动态计算页面超时
+        cpu_factor = measure_browser_cpu_factor(driver)
+        if cpu_factor is not None:
+            bench_ms = getattr(driver, "_rainyun_cpu_bench_ms", None)
+            logger.info(f"CPU 实测性能: JS基准耗时 {bench_ms}ms（桌面参考 {CPU_BENCH_REF_MS:g}ms），算力系数 {cpu_factor:.2f}")
+        page_load_timeout = get_page_load_timeout(driver=driver, limits=limits, cpu_factor=cpu_factor)
+        logger.info(f"浏览器页面超时设为 {page_load_timeout:g}s，脚本超时 {SCRIPT_TIMEOUT}s")
+        # 限制页面加载时间：慢代理/低功耗设备下防止 driver.get() 无限阻塞
+        driver.set_page_load_timeout(page_load_timeout)
+        driver.set_script_timeout(SCRIPT_TIMEOUT)
         return driver
     else:
         # Windows 环境
         # 使用 Selenium Manager 自动处理驱动下载和路径匹配
         service = Service()
         driver = webdriver.Chrome(service=service, options=ops)
-        driver.set_page_load_timeout(30)
+        cpu_factor = measure_browser_cpu_factor(driver)
+        if cpu_factor is not None:
+            bench_ms = getattr(driver, "_rainyun_cpu_bench_ms", None)
+            logger.info(f"CPU 实测性能: JS基准耗时 {bench_ms}ms（桌面参考 {CPU_BENCH_REF_MS:g}ms），算力系数 {cpu_factor:.2f}")
+        page_load_timeout = get_page_load_timeout(driver=driver, limits=limits, cpu_factor=cpu_factor)
+        logger.info(f"浏览器页面超时设为 {page_load_timeout:g}s，脚本超时 {SCRIPT_TIMEOUT}s")
+        driver.set_page_load_timeout(page_load_timeout)
+        driver.set_script_timeout(SCRIPT_TIMEOUT)
         return driver
 
 
@@ -3104,19 +3481,38 @@ def save_cookies(driver, account_id):
 
 
 def diagnose_page_load_failure(driver, proxy=None):
-    """页面加载超时时记录诊断信息，便于区分网络波动/服务端慢/页面资源卡住"""
+    """页面加载超时时记录诊断信息，便于区分本机资源不足/网络波动/服务端慢"""
     # requests/json 非模块级导入，函数内显式导入，避免诊断流程自身报 NameError 失效
     import json
     import requests
-    # 浏览器状态：看 driver 卡在哪一步
+    cpu_factor = getattr(driver, "_rainyun_cpu_factor", None)
+    bench_note = f", 实测CPU算力系数={cpu_factor:.2f}(基准{CPU_BENCH_REF_MS:g}ms耗时{getattr(driver, '_rainyun_cpu_bench_ms', '?')}ms)" if cpu_factor else ""
+    logger.warning(f"[诊断] 容器资源状况: {describe_container_resources()}{bench_note}")
+    # 诊断阶段压缩 script timeout，防止渲染进程卡死时诊断本身再白等几十秒
+    prev_script_timeout = SCRIPT_TIMEOUT
     try:
-        cur_url = driver.current_url or "(空)"
-        title = driver.title or "(空)"
-        ready_state = driver.execute_script("return document.readyState") or "unknown"
-        page_len = len(driver.page_source or "")
-        logger.warning(f"[诊断] 浏览器状态: URL={cur_url}, title={title}, readyState={ready_state}, page_source={page_len} 字符")
-    except Exception as diag_e:
-        logger.warning(f"[诊断] 无法获取浏览器状态: {diag_e}")
+        try:
+            prev_script_timeout = driver.timeouts.script or SCRIPT_TIMEOUT
+        except Exception:
+            pass
+        try:
+            driver.set_script_timeout(6)
+        except Exception:
+            pass
+        # 浏览器状态：看 driver 卡在哪一步
+        try:
+            cur_url = driver.current_url or "(空)"
+            title = driver.title or "(空)"
+            ready_state = driver.execute_script("return document.readyState") or "unknown"
+            page_len = len(driver.page_source or "")
+            logger.warning(f"[诊断] 浏览器状态: URL={cur_url}, title={title}, readyState={ready_state}, page_source={page_len} 字符")
+        except Exception as diag_e:
+            logger.warning(f"[诊断] 无法获取浏览器状态（渲染进程可能无响应）: {str(diag_e)[:200]}")
+    finally:
+        try:
+            driver.set_script_timeout(prev_script_timeout)
+        except Exception:
+            pass
     # 服务端连通性：走相同代理探测，看雨云是否可达、多快响应
     try:
         proxies = {"http": proxy, "https": proxy} if proxy else None
@@ -3165,9 +3561,10 @@ def diagnose_page_load_failure(driver, proxy=None):
 def safe_get(driver, url):
     """
     带容错的主文档跳转。
-    page_load_timeout 触发后先 window.stop()，再检查页面实际状态：
-    主文档已加载（readyState interactive/complete 且源码长度正常）则继续流程，
-    避免「页面卡住」的假失败；确实没加载出来才原样抛 TimeoutException 走失败处理。
+    page_load_timeout 触发后优先用 CDP Page.stopLoading（由浏览器进程处理，不依赖渲染进程执行 JS），
+    再在限时 script timeout 内检查页面实际状态：
+    主文档已加载（readyState interactive/complete 且源码长度正常）则继续流程；
+    若渲染进程在限时内仍无响应，抛出明确标注本机资源不足的异常（不误判为代理/网络失败）。
     :return: True 页面可用（含超时后抢救成功）
     """
     modules = import_selenium_modules()
@@ -3177,14 +3574,51 @@ def safe_get(driver, url):
         return True
     except TimeoutException:
         logger.warning(f"页面加载超时（{url}），停止加载并检查页面实际状态...")
+        # 渲染进程饥饿时 window.stop() 要排队等渲染进程执行 JS，往往再卡满 30s；
+        # 优先走浏览器层的 CDP Page.stopLoading，不支持时再回退 JS
+        cdp_stopped = False
         try:
-            driver.execute_script("window.stop();")
-        except Exception:
-            pass
+            driver.execute_cdp_cmd("Page.stopLoading", {})
+            cdp_stopped = True
+        except Exception as cdp_e:
+            logger.debug(f"CDP Page.stopLoading 不可用，回退 window.stop(): {cdp_e}")
+        if not cdp_stopped:
+            prev_timeout = SCRIPT_TIMEOUT
+            try:
+                try:
+                    prev_timeout = driver.timeouts.script or SCRIPT_TIMEOUT
+                except Exception:
+                    pass
+                driver.set_script_timeout(8)
+                driver.execute_script("window.stop();")
+            except Exception:
+                pass
+            finally:
+                try:
+                    driver.set_script_timeout(prev_timeout)
+                except Exception:
+                    pass
         time.sleep(1)
-        # 浏览器连查询都响应不了 = 真卡死，此处会抛异常向上传播
-        ready_state = driver.execute_script("return document.readyState") or "unknown"
-        page_len = len(driver.page_source or "")
+
+        prev_timeout = SCRIPT_TIMEOUT
+        try:
+            try:
+                prev_timeout = driver.timeouts.script or SCRIPT_TIMEOUT
+            except Exception:
+                pass
+            driver.set_script_timeout(12)
+            ready_state = driver.execute_script("return document.readyState") or "unknown"
+            page_len = len(driver.page_source or "")
+        except Exception as probe_e:
+            raise TimeoutException(
+                f"页面加载超时且渲染进程无响应（疑似本机 CPU 配额/内存不足）: {str(probe_e)[:200]}"
+            ) from probe_e
+        finally:
+            try:
+                driver.set_script_timeout(prev_timeout)
+            except Exception:
+                pass
+
         if ready_state in ("interactive", "complete") and page_len > 500:
             logger.warning(
                 f"超时但主文档已就绪（readyState={ready_state}, {page_len} 字符），"
@@ -3192,7 +3626,14 @@ def safe_get(driver, url):
             )
             return True
         logger.error(f"超时且页面未加载出来（readyState={ready_state}, 源码仅 {page_len} 字符）")
-        raise
+        try:
+            actual_plt = driver.timeouts.page_load or get_page_load_timeout(driver=driver)
+        except Exception:
+            actual_plt = get_page_load_timeout(driver=driver)
+        raise TimeoutException(
+            f"页面加载超时（{actual_plt:g}s）且主文档未就绪 "
+            f"(readyState={ready_state}, 源码 {page_len} 字符，请检查网络或调大 PAGE_LOAD_TIMEOUT)"
+        )
 
 
 def load_cookies(driver, account_id):
@@ -3230,12 +3671,15 @@ def load_cookies(driver, account_id):
         logger.info(f"已加载本地 Cookie")
         return True
     except Exception as e:
-        # 代理异常（ERR_PROXY_CONNECTION_FAILED、ERR_CONNECTION_RESET、renderer 超时等）
+        # 代理异常（ERR_PROXY_CONNECTION_FAILED、ERR_CONNECTION_RESET 等）
         # 会抛 WebDriverException，需要向上传播以便调用方区分"代理失败"和"Cookie 文件缺失"
         error_msg = str(e)
+        if is_renderer_unresponsive_error(error_msg):
+            logger.warning(f"加载 Cookie 时页面渲染无响应（疑似本机 CPU/内存不足，非网络/代理问题）: {str(e)[:200]}")
+            raise
         if any(kw in error_msg for kw in (
             "ERR_PROXY", "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED",
-            "ERR_CONNECTION", "ERR_TIMED_OUT", "Timed out receiving message from renderer"
+            "ERR_CONNECTION", "ERR_TIMED_OUT"
         )):
             logger.warning(f"加载 Cookie 时页面连接失败: {e}")
             raise
@@ -3319,6 +3763,8 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
         logger_adapter.info("初始化 Selenium（账号专属配置）")
         driver = init_selenium(current_user, proxy=proxy)
         apply_browser_timezone(driver)
+        # 元素等待 / 滑块超时：TIMEOUT=auto 时按实测 CPU 算力缩放（15~45s），显式毫秒值优先
+        timeout = get_element_timeout(driver)
         
         clean_browser = os.getenv("CLEAN_BROWSER", "true").lower() != "false"
         if clean_browser:
@@ -3379,7 +3825,17 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             time.sleep(3)
         except WebDriverException as e:
             error_msg = str(e)
-            if any(kw in error_msg for kw in ("ERR_PROXY", "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_TIMED_OUT", "ERR_CONNECTION", "Timed out receiving message from renderer")):
+            if is_renderer_unresponsive_error(error_msg):
+                logger_adapter.error(f"页面渲染无响应（疑似本机 CPU 配额/内存不足，非网络或代理问题）: {error_msg[:200]}")
+                diagnose_page_load_failure(driver, proxy)
+                screenshot_path = save_screenshot(driver, current_user, status="failure")
+                return {
+                    'status': False, 'msg': '页面渲染无响应（本机 CPU/内存不足）', 'points': 0,
+                    'username': f"{current_user[:3]}***{current_user[-3:] if len(current_user) > 6 else current_user}",
+                    'retries': retry_stats['count'], 'screenshot': screenshot_path,
+                    'proxy': proxy, 'proxy_failed': False
+                }
+            if any(kw in error_msg for kw in ("ERR_PROXY", "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_TIMED_OUT", "ERR_CONNECTION")):
                 # 直连场景下页面加载超时通常是网络波动或服务端响应慢，不是代理问题，不应判为 proxy_failed
                 diagnose_page_load_failure(driver, proxy)
                 is_proxy_issue = proxy is not None
@@ -3626,7 +4082,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                 # 弹窗内有“500 积分 / 抽奖券”多个奖励，点其中一个才会拉起腾讯验证码；
                 # 选哪个由 DAILY_REWARD 决定，默认 points（500 积分）与旧行为一致
                 reward_choice = get_daily_reward_choice()
-                reward, reward_matched = pick_reward_button(driver, reward_choice, 15, logger_adapter)
+                reward, reward_matched = pick_reward_button(driver, reward_choice, timeout, logger_adapter)
                 if reward is None:
                     raise TimeoutException("签到弹窗里没有可用的奖励按钮")
                 reward_title = ""
@@ -3642,7 +4098,7 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
                 reward.click()
                 # 雨云 2026-12 起 Cap 改为点击触发模式：点完奖励后需点击页面里的
                 # Cap 验证按钮才开始 PoW；隐形自动模式找不到按钮，按原流程走
-                click_cap_trigger(driver, 10, logger_adapter)
+                click_cap_trigger(driver, get_cap_trigger_timeout(driver), logger_adapter)
                 if wait_captcha_or_modal(driver, timeout) == "captcha":
                     logger_adapter.info("处理验证码")
                     solve_visible_captcha()
@@ -3663,7 +4119,9 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
 
             # 轮询签到结果：验证码 iframe 可能因网络慢迟到（旧版 t_verify 加载框同理），
             # wait_captcha_or_modal 的 8 秒窗口可能错过，这里持续检测真实验证码弹窗。
-            poll_deadline = time.time() + 60
+            cap_verify_timeout = get_cap_verify_timeout(driver)
+            logger_adapter.debug(f"Cap PoW 与签到确认轮询窗口: {cap_verify_timeout}s")
+            poll_deadline = time.time() + cap_verify_timeout
             while time.time() < poll_deadline:
                 time.sleep(3)
                 if is_new_ui:
@@ -3709,8 +4167,8 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             else:
                 if not captcha_done:
                     # 既没处理验证码也没确认“已领取/已完成”，奖励必然未领取，抛错走重试
-                    raise TimeoutException("轮询 60 秒未确认签到完成（验证码未触发且未见已领取）")
-                logger_adapter.warning("轮询等待签到完成超时（60秒），验证码已通过，继续后续流程")
+                    raise TimeoutException(f"轮询 {cap_verify_timeout} 秒未确认签到完成（验证码未触发且未见已领取，可调大 CAP_TIMEOUT）")
+                logger_adapter.warning(f"轮询等待签到完成超时（{cap_verify_timeout}秒），验证码已通过，继续后续流程")
         else:
             # 命中 已完成/已领取 才按已签到跳过；文案未识别说明前端变版、状态未知——
             # 宁可失败重试并推送失败通知（吵闹但不会无声漏签），也不赌“它应该已签”。
@@ -3750,24 +4208,29 @@ def run_checkin(account_user=None, account_pwd=None, reuse_proxy=None, failed_pr
             
     except Exception as e:
         error_msg = str(e)
-        # 判断异常是否由代理引起（ERR_PROXY_CONNECTION_FAILED、renderer 超时等）
+        # 判断异常是否由代理引起（ERR_PROXY_CONNECTION_FAILED 等）；renderer 超时属于本机资源问题不算代理错误
+        is_renderer_hang = is_renderer_unresponsive_error(error_msg)
         is_proxy_error = any(kw in error_msg for kw in (
             "ERR_PROXY", "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED",
-            "ERR_TIMED_OUT", "ERR_CONNECTION", "Timed out receiving message from renderer"
-        ))
+            "ERR_TIMED_OUT", "ERR_CONNECTION"
+        )) and not is_renderer_hang
         # 代理环境下，元素找不到通常是代理过慢导致页面 JS 未完整渲染
-        if proxy and not is_proxy_error and "no such element" in error_msg.lower():
+        if proxy and not is_proxy_error and not is_renderer_hang and "no such element" in error_msg.lower():
             is_proxy_error = True
-        logger_adapter.error(f"签到任务执行失败: {e}")
+        if is_renderer_hang:
+            logger_adapter.error(f"签到失败——页面渲染无响应（疑似本机 CPU/内存不足）: {str(e)[:200]}")
+        else:
+            logger_adapter.error(f"签到任务执行失败: {e}")
         import traceback
         logger_adapter.error(f"详细错误信息: {traceback.format_exc()}")
         # 保存失败截图
         screenshot_path = None
         if driver is not None:
             screenshot_path = save_screenshot(driver, current_user, status="failure")
+        fail_msg = '页面渲染无响应（本机 CPU/内存不足）' if is_renderer_hang else f'执行异常: {str(e)[:50]}...'
         return {
             'status': False,
-            'msg': f'执行异常: {str(e)[:50]}...',
+            'msg': fail_msg,
             'points': 0,
             'username': f"{current_user[:3]}***{current_user[-3:] if len(current_user) > 6 else current_user}",
             'retries': retry_stats['count'],
@@ -3878,8 +4341,12 @@ def scheduled_checkin():
 
 
 if __name__ == "__main__":
-    # 配置参数
-    timeout = int(os.getenv("TIMEOUT", "15000")) // 1000  # 转换为秒
+    # 配置参数（TIMEOUT 支持毫秒数值或 auto；具体等待超时在 run_checkin 内按 driver 实测算力解析）
+    _raw_timeout = os.getenv("TIMEOUT", "15000").strip().lower()
+    try:
+        timeout = 15 if _raw_timeout in ("", "auto") else max(1, int(float(_raw_timeout)) // 1000)
+    except ValueError:
+        timeout = 15
     max_delay = int(os.getenv("MAX_DELAY", "5"))
     debug = os.getenv("DEBUG", "false").lower() == "true"
     linux = os.getenv("LINUX_MODE", "true").lower() == "true" or os.path.exists("/.dockerenv")
@@ -3895,7 +4362,7 @@ if __name__ == "__main__":
 
     # 初始化日志（使用新的日志轮转功能）
     logger = setup_logging()
-    ver = "3.6"
+    ver = "3.7"
     logger.info("===================================================================")
     logger.info(f"🌧️ Rainyun-Qiandao v{ver} (Selenium)")
     logger.info("👨‍💻 Based on original project by: SerendipityR-2022")

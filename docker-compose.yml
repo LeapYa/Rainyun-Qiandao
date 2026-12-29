@@ -16,13 +16,16 @@
 # 多账号配置示例：
 #   RAINYUN_USERNAME=user1@qq.com|user2@163.com|user3@gmail.com
 #   RAINYUN_PASSWORD=pass1|pass2|pass3
+#
+# 默认使用南京大学 GHCR 国内镜像（ghcr.nju.edu.cn），国内网络免代理直拉；
+# 海外服务器或需要官方源时，在 .env 中设置 GHCR_IMAGE=ghcr.io/leapya/rainyun-qiandao:latest 即可切回官方源
 
 services:
   # 单次运行模式（测试用）
   rainyun-once:
     # 默认使用 GHCR 预构建多架构镜像（amd64 / arm64）：先执行 docker compose pull 拉取后启动即可免本地编译
     # 需要本地构建源码时使用 docker compose up -d --build（build 配置保留作为回退）
-    image: ghcr.io/leapya/rainyun-qiandao:latest
+    image: ${GHCR_IMAGE:-ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest}
     build: .
     container_name: rainyun-once
     logging:
@@ -72,8 +75,15 @@ services:
       # 可选配置
       - DEBUG=${DEBUG:-false}
       - MAX_DELAY=${MAX_DELAY:-5}
-      - MAX_WORKERS=${MAX_WORKERS:-1}
-      - TIMEOUT=${TIMEOUT:-15000}
+      - MAX_WORKERS=${MAX_WORKERS:-auto}
+      # 元素等待超时（毫秒数值或 auto；auto 按实测算力在 15~45s 间取值）
+      - TIMEOUT=${TIMEOUT:-auto}
+      # Cap PoW 与签到确认轮询窗口（秒数值或 auto；auto 按实测算力在 45~240s 间取值）
+      - CAP_TIMEOUT=${CAP_TIMEOUT:-auto}
+      # 页面加载超时（秒）：默认 auto 由浏览器内 JS 跑分实测算力自动缩放（快核最低 20s，弱核最高 180s），也可填具体秒数
+      - PAGE_LOAD_TIMEOUT=${PAGE_LOAD_TIMEOUT:-auto}
+      # 低资源浏览器参数模式：auto=Docker 内 CPU 配额<1 核或内存上限≤1536MB 时自动开启；true/false 强制开关
+      - LOW_RESOURCE_MODE=${LOW_RESOURCE_MODE:-auto}
       # Python环境配置
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Shanghai
@@ -84,10 +94,10 @@ services:
       - ./temp:/app/temp
       # 挂载日志目录（用于日志轮转和持久化）
       - ./logs:/app/logs
-    # 内存限制（干净模式 Chrome + Xvfb 至少 1g）
-    mem_limit: 1g
-    # CPU限制
-    cpus: '0.3'
+    # 内存限制（干净模式 Chrome + Xvfb 实测约 400~470MB，1g 足够）
+    mem_limit: ${DOCKER_MEM_LIMIT:-1g}
+    # CPU 默认不设上限：签到是短时突发负载，不设 cpus 限额时由 Linux 调度器动态分配宿主机所有空闲核心，
+    # 签到结束后浏览器退出、CPU 占用自然归零。如需人为限流请用 docker-compose.override.yml 覆盖 cpus。
     # 安全配置
     security_opt:
       - seccomp:unconfined
@@ -96,7 +106,7 @@ services:
 
   # 定时运行模式（推荐）- 启动后随机延迟首次签到，然后每天定时执行
   rainyun-schedule:
-    image: ghcr.io/leapya/rainyun-qiandao:latest
+    image: ${GHCR_IMAGE:-ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest}
     build: .
     container_name: rainyun-schedule
     restart: unless-stopped
@@ -149,8 +159,15 @@ services:
       # 可选配置
       - DEBUG=${DEBUG:-false}
       - MAX_DELAY=${MAX_DELAY:-5}
-      - MAX_WORKERS=${MAX_WORKERS:-1}
-      - TIMEOUT=${TIMEOUT:-15000}
+      - MAX_WORKERS=${MAX_WORKERS:-auto}
+      # 元素等待超时（毫秒数值或 auto；auto 按实测算力在 15~45s 间取值）
+      - TIMEOUT=${TIMEOUT:-auto}
+      # Cap PoW 与签到确认轮询窗口（秒数值或 auto；auto 按实测算力在 45~240s 间取值）
+      - CAP_TIMEOUT=${CAP_TIMEOUT:-auto}
+      # 页面加载超时（秒）：默认 auto 由浏览器内 JS 跑分实测算力自动缩放（快核最低 20s，弱核最高 180s），也可填具体秒数
+      - PAGE_LOAD_TIMEOUT=${PAGE_LOAD_TIMEOUT:-auto}
+      # 低资源浏览器参数模式：auto=Docker 内 CPU 配额<1 核或内存上限≤1536MB 时自动开启；true/false 强制开关
+      - LOW_RESOURCE_MODE=${LOW_RESOURCE_MODE:-auto}
       # Python环境配置
       - PYTHONUNBUFFERED=1
       - TZ=Asia/Shanghai
@@ -162,9 +179,8 @@ services:
       # 挂载临时目录（用于验证码图片）
       - ./temp:/app/temp
     # 内存限制
-    mem_limit: 1g
-    # CPU限制
-    cpus: '0.5'
+    mem_limit: ${DOCKER_MEM_LIMIT:-1g}
+    # CPU 默认不设上限（理由同 rainyun-once）；如需人为限流用 docker-compose.override.yml 覆盖 cpus。
     # 安全配置
     security_opt:
       - seccomp:unconfined

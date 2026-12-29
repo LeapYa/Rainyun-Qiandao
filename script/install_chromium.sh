@@ -30,11 +30,13 @@ install_debian() {
     echo "正在更新软件源..."
     apt-get update
     echo "正在安装 Chromium..."
-    # 尝试安装 chromium-browser 或 chromium
-    if apt-cache search chromium-browser | grep -q chromium-browser; then
-        apt-get install -y chromium-browser
+    # 优先安装 chromium，避免 Ubuntu 上 chromium-browser 过渡包走 snap；并安装 xvfb 供无桌面计划任务运行
+    if apt-cache show chromium >/dev/null 2>&1; then
+        apt-get install -y chromium xvfb
+    elif apt-cache search chromium-browser | grep -q chromium-browser; then
+        apt-get install -y chromium-browser xvfb
     else
-        apt-get install -y chromium
+        apt-get install -y chromium xvfb
     fi
     
     echo "正在安装 Chromedriver..."
@@ -49,7 +51,7 @@ install_centos() {
     echo "正在安装 EPEL 源..."
     yum install -y epel-release
     echo "正在安装 Chromium..."
-    yum install -y chromium
+    yum install -y chromium xorg-x11-server-Xvfb
     
     # CentOS 下通常 chromium 包已经包含了 driver，或者叫 chromedriver
     if ! command -v chromedriver &> /dev/null; then
