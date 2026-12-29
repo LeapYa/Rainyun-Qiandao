@@ -125,16 +125,16 @@ QQ 按 `SCREENSHOT_MODE` 选取截图，上传到机器人素材后嵌入同一�
 | `DEBUG`               | 开启调试日志                     | `false` |
 | `MAX_DELAY`           | 多账号错峰启动最大随机延时（秒） | `15`    |
 | `MAX_WORKERS`         | 最大并发账号数：`auto` 按容器可用核数扣除宿主机当前 CPU 繁忙负载、再结合内存预算自动计算（上限 `4` 防风控），也可填整数固定 | `auto`  |
-| `TIMEOUT`             | 页面元素等待 / 滑块验证码超时：`auto` 按实测 CPU 算力在 `15`~`45`s 间取值；也可填具体毫秒数值固定（Actions workflow 显式设 `60000` 不受影响） | `auto`  |
-| `CAP_TIMEOUT`         | Cap PoW 计算与签到结果确认的最长轮询时间（秒）：`auto` 按实测 CPU 算力在 `45`~`240`s 间缩放（基准 `60`s），也可填具体秒数固定 | `auto`  |
+| `TIMEOUT`             | 页面元素等待 / 滑块验证码超时：`auto` 按实测 CPU 算力在 `15 至 45`s 间取值；也可填具体毫秒数值固定（Actions workflow 显式设 `60000` 不受影响） | `auto`  |
+| `CAP_TIMEOUT`         | Cap PoW 计算与签到结果确认的最长轮询时间（秒）：`auto` 按实测 CPU 算力在 `45 至 240`s 间缩放（基准 `60`s），也可填具体秒数固定 | `auto`  |
 | `CHECKIN_MAX_RETRIES` | 签到失败最大重试次数             | `2`     |
 | `DAILY_REWARD`        | 每日奖励自动选择：`points`=500 积分（默认）/ `lottery`=抽奖券 × 1 | `points` |
 | `CLEAN_BROWSER`       | 干净浏览器（默认开启）：跳过 stealth/指纹脚本，用页面自己的 Cap widget 验证；仅调试旧模式时设 `false`。无桌面 Linux 仍需 `xvfb-run` | `true` |
-| `PAGE_LOAD_TIMEOUT`   | 页面加载超时（秒）：`auto` 用 V8 实测 CPU 算力系数缩放（基准 `25`s，锐龙9 等快核约 `20`~`25`s，弱核按比例放宽，范围 `20`~`180`s）；也可填具体秒数固定 | `auto` |
+| `PAGE_LOAD_TIMEOUT`   | 页面加载超时（秒）：`auto` 用 V8 实测 CPU 算力系数缩放（基准 `25`s，锐龙9 等快核约 `20 至 25`s，弱核按比例放宽，范围 `20 至 180`s）；也可填具体秒数固定 | `auto` |
 | `LOW_RESOURCE_MODE`   | 低资源浏览器参数：`auto` 在 Docker 内检测到 CPU 配额 < 1 核或内存上限 ≤ 1536MB 时自动开启（减少后台节流与多渲染进程开销）；`true`/`false` 强制开关 | `auto` |
 | `DOCKER_MEM_LIMIT`    | Docker compose 容器内存上限（仅 Docker 生效，修改后需 `docker compose up -d` 重建容器） | `1g` |
 
-> **内存与 CPU 建议**：单账号 1 GB 起步（`MAX_WORKERS=1` + swap），Docker/青龙建议 2 GB；多账号并发建议 2 GB 以上。Xvfb 本身只占几十 MB，主要占用是 Chrome（实测单账号约 400~470MB）。**CPU 默认不设硬上限**（v3.7 起 compose 移除了 `cpus` 限制）：签到是短时突发任务，不设限时可由 Linux 调度器动态调用宿主机所有空闲核心，空闲期浏览器退出后 CPU 占用自然为 0。低功耗 ARM 开发板（树莓派、RK3566 等 Cortex-A55 设备）尤其**不要自己把 `cpus` 限到 1 核以下**——0.3 核 A55 跑 Vue 前端 JS 会让渲染进程超时，且报出的 `Timed out receiving message from renderer` 很容易被误当成网络/代理问题。
+> **内存与 CPU 建议**：单账号 1 GB 起步（`MAX_WORKERS=1` + swap），Docker/青龙建议 2 GB；多账号并发建议 2 GB 以上。Xvfb 本身只占几十 MB，主要占用是 Chrome（实测单账号约 400 至 470MB）。**CPU 默认不设硬上限**（v3.7 起 compose 移除了 `cpus` 限制）：签到是短时突发任务，不设限时可由 Linux 调度器动态调用宿主机所有空闲核心，空闲期浏览器退出后 CPU 占用自然为 0。低功耗 ARM 开发板（树莓派、RK3566 等 Cortex-A55 设备）尤其**不要自己把 `cpus` 限到 1 核以下**——0.3 核 A55 跑 Vue 前端 JS 会让渲染进程超时，且报出的 `Timed out receiving message from renderer` 很容易被误当成网络/代理问题。
 
 **想人为限制 CPU 占用（可选）**：不要直接改 `docker-compose.yml`（避免 `git pull` 冲突），在同目录新建 `docker-compose.override.yml`（compose 会自动合并）：
 
@@ -168,7 +168,7 @@ services:
 
 #### 模式一：使用Docker定时运行（推荐）
 
-适合长期部署：容器持续运行，启动后随机延迟 1~5 分钟执行首次签到，之后每天在 `SCHEDULE_TIME`（默认 08:00）基础上随机延迟 0~15 分钟自动执行。镜像支持 **AMD64 / ARM64**，默认拉取南京大学 GHCR 国内镜像 `ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest`（与官方 `ghcr.io` 同步，国内免代理直拉，无需本地编译）；镜像会自行启动 Xvfb，环境变量和 `.env` 配置保持不变。
+适合长期部署：容器持续运行，启动后随机延迟 1 至 5 分钟执行首次签到，之后每天在 `SCHEDULE_TIME`（默认 08:00）基础上随机延迟 0 至 15 分钟自动执行。镜像支持 **AMD64 / ARM64**，默认拉取南京大学 GHCR 国内镜像 `ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest`（与官方 `ghcr.io` 同步，国内免代理直拉，无需本地编译）；镜像会自行启动 Xvfb，环境变量和 `.env` 配置保持不变。
 
 ```bash
 # 拉取最新预构建镜像并启动定时服务
@@ -330,8 +330,8 @@ http://192.168.1.1:8080
 
 - 修复低功耗 ARM / 低 CPU 配额设备页面加载超时（#14）：低功耗 Cortex-A55 在 `cpus: '0.3'` 配额下渲染进程跑不完页面 JS，而 `safe_get` 超时后用 `window.stop()`（同样需要渲染进程执行 JS）停加载，导致连续卡满 30s×2 并抛出 `Timed out receiving message from renderer`，被误判为网络或代理连接失败
 - 超时抢救改走浏览器层：优先调用 CDP `Page.stopLoading`（浏览器进程处理，不等渲染进程执行 JS），失败再回退 JS；检查 `readyState` 前将 script timeout 压到 12s，`finally` 恢复原超时；渲染进程仍无响应时明确报 `页面渲染无响应（本机 CPU/内存不足）`，`proxy_failed=False` 不再无意义换代理重试，也不再计入 `is_proxy_error`
-- 新增环境变量 `PAGE_LOAD_TIMEOUT`（默认 `auto`，原硬编码 `30s`）：不按核心数瞎猜（锐龙 9 一颗核和洋垃圾至强 / Cortex-A55 的一核完全不是一个算力），启动浏览器后直接在 V8 里跑固定整数循环实测真实 JS 执行耗时，与桌面 x86 参考基准对比算出算力系数，双向缩放页面超时——锐龙 9 等快核约 `20`~`25s`（原默认 30s/60s 不必要地等太久），老至强/弱核按比例放宽，范围 `20`~`180s`；跑分不可用时回退 `30s` 兜底，显式填数值则直接固定。同时显式设置 script timeout 为 `15s`（采纳 issue 中用户环境变量调超时的建议）
-- 超时覆盖到 Cap 验证码与元素等待链路（不只是 `driver.get`）：新增 `CAP_TIMEOUT`（默认 `auto`，控制 Cap PoW 计算 + 签到结果确认轮询窗口，替代原硬编码 60s，范围 `45`~`240s`）与 `TIMEOUT=auto`（元素等待/滑块超时基准 15s，范围 `15`~`45s`），Cap 触发按钮就绪等待也从固定 10s 改为按算力 `10`~`30s` 自适应（成功确认后都会立即跳出，不会因为上限长而多等）
+- 新增环境变量 `PAGE_LOAD_TIMEOUT`（默认 `auto`，原硬编码 `30s`）：不按核心数瞎猜（锐龙 9 一颗核和洋垃圾至强 / Cortex-A55 的一核完全不是一个算力），启动浏览器后直接在 V8 里跑固定整数循环实测真实 JS 执行耗时，与桌面 x86 参考基准对比算出算力系数，双向缩放页面超时——锐龙 9 等快核约 `20 至 25s`（原默认 30s/60s 不必要地等太久），老至强/弱核按比例放宽，范围 `20 至 180s`；跑分不可用时回退 `30s` 兜底，显式填数值则直接固定。同时显式设置 script timeout 为 `15s`（采纳 issue 中用户环境变量调超时的建议）
+- 超时覆盖到 Cap 验证码与元素等待链路（不只是 `driver.get`）：新增 `CAP_TIMEOUT`（默认 `auto`，控制 Cap PoW 计算 + 签到结果确认轮询窗口，替代原硬编码 60s，范围 `45 至 240s`）与 `TIMEOUT=auto`（元素等待/滑块超时基准 15s，范围 `15 至 45s`），Cap 触发按钮就绪等待也从固定 10s 改为按算力 `10 至 30s` 自适应（成功确认后都会立即跳出，不会因为上限长而多等）
 - 多账号并发 `MAX_WORKERS` 支持 `auto`（Docker compose 默认改为 `auto`）：综合容器 CPU 配额/可用核数、**采样 `/proc/stat` 扣除宿主机当前繁忙负载后的剩余核余量**（每个并发浏览器预留约 1.5 核）与内存预算（每实例预留约 600MB）计算并发数，上限 4 防同 IP 并发风控
 - 宝塔面板模式三同步适配：`run_bt.sh` 在无 `DISPLAY` 时自动用 `xvfb-run` 启动有头浏览器（`install_chromium.sh` 补装 `xvfb` 并优先装 `chromium` 避免 Ubuntu snap 过渡包）；显式指定 `CHROME_BIN` 时自动配对系统 `chromedriver`（支持 `CHROMEDRIVER_BIN` 指定路径），GitHub Actions 裸机运行逻辑保持不变
 - Docker 默认镜像源改为南京大学 GHCR 国内镜像 `ghcr.nju.edu.cn/leapya/rainyun-qiandao:latest`，国内免代理直拉；新增 `GHCR_IMAGE` 环境变量可一行切回官方 `ghcr.io` 源；拉取项目默认使用国内 GitHub 加速镜像，并明确全部部署命令应在目标服务器 / NAS 上执行
@@ -474,7 +474,7 @@ http://192.168.1.1:8080
 这不是雨云连不上，也不是代理坏了，而是**浏览器渲染进程在本机没抢到足够的 CPU/内存**，Chromedriver 等不到渲染进程回包就抛了这个超时。排查顺序：
 
 1. **去掉容器 CPU 限额**：旧版 `docker-compose.yml` 给 `rainyun-once` 限了 `cpus: '0.3'`、`rainyun-schedule` 限了 `0.5`，在桌面 x86 上够用，但在 RK3566（Cortex-A55）这类低功耗 ARM 核上连 DOMContentLoaded 都跑不完。升级到 v3.7 的 compose（默认**不设 CPU 上限**，由调度器动态分配所有空闲核心），删掉本地 `docker-compose.override.yml` 里残留的 `cpus` 配置，再执行 `docker compose up -d` 重建容器。
-2. **超时自适应或手动调大**：`PAGE_LOAD_TIMEOUT`（页面加载）和 `CAP_TIMEOUT`（Cap PoW 与结果确认，范围 45~240s）默认都是 `auto`（启动时实测浏览器 JS 跑分，快核缩短、弱核/被限流机器放宽，日志里会打印 `CPU 实测性能: JS基准耗时 xx ms，算力系数 x.xx`）；若仍嫌短可在 `.env` 里显式设 `PAGE_LOAD_TIMEOUT=120`、`CAP_TIMEOUT=180`。
+2. **超时自适应或手动调大**：`PAGE_LOAD_TIMEOUT`（页面加载）和 `CAP_TIMEOUT`（Cap PoW 与结果确认，范围 45 至 240s）默认都是 `auto`（启动时实测浏览器 JS 跑分，快核缩短、弱核/被限流机器放宽，日志里会打印 `CPU 实测性能: JS基准耗时 xx ms，算力系数 x.xx`）；若仍嫌短可在 `.env` 里显式设 `PAGE_LOAD_TIMEOUT=120`、`CAP_TIMEOUT=180`。
 3. **开启低资源参数**：`LOW_RESOURCE_MODE` 默认 `auto`（内存上限 ≤1536MB 或 CPU 配额 <1 核时自动开启），也可在 `.env` 显式设 `LOW_RESOURCE_MODE=true`。
 4. **检查是否 OOM、被限额限流或宿主机无 swap**：v3.7 超时时诊断日志会打印容器 CPU 配额、内存上限、`CPU配额限流`（`nr_throttled`）和 cgroup `OOM kill` 次数：
    - `CPU配额限流` 次数持续上涨 → 容器 `cpus` 限额仍太紧（检查是否有旧的 compose 或 `docker-compose.override.yml` 残留 `cpus`）；
@@ -484,7 +484,7 @@ http://192.168.1.1:8080
 ### Q: 日志里的 CPU 实测性能、算力系数、MAX_WORKERS=auto 是什么意思？为什么改了 `auto` 没生效？
 
 - **CPU 实测性能（算力系数）**：启动浏览器后在页面引擎（V8）里跑一段固定 JS 负载，与桌面 x86 参考基准对比得出的相对速度。约 `1.0` 为主流桌面单核水平，`>1` 更快（如锐龙 9），`<1` 偏弱（如老至强或 Cortex-A55，或被容器 CPU 限额拖慢）。它只是用来缩放超时秒数，**不代表给容器分配了几个核**。
-- **CPU 核心分配**：默认 compose **不设 `cpus` 上限**，容器能用多少核由 Linux 调度器按宿主机实时空闲情况自动分配；`MAX_WORKERS` 只管同时开几个浏览器签到（`auto` 时会先扣除宿主机当前繁忙 CPU 负载，再看内存预算，范围 1~4）。
+- **CPU 核心分配**：默认 compose **不设 `cpus` 上限**，容器能用多少核由 Linux 调度器按宿主机实时空闲情况自动分配；`MAX_WORKERS` 只管同时开几个浏览器签到（`auto` 时会先扣除宿主机当前繁忙 CPU 负载，再看内存预算，范围 1 至 4）。
 - **从旧版本升级后 `auto` 没生效？** 检查本地 `.env`：旧 `.env` 里如果已经写了 `TIMEOUT=30000` 或 `MAX_WORKERS=1` 这类固定数值，优先级高于代码默认的 `auto`。把对应行改成 `auto`（或删掉该行用默认值）后执行 `docker compose up -d` 重建容器即可。
 
 ### Q: 从 v3.6 或更早版本升级 Docker 后，CPU 限额或超时配置没变化？
