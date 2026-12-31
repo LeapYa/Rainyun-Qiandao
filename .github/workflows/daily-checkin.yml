@@ -4,7 +4,9 @@ on:
   # 定时触发 - 每天两次
   # - 北京时间 06:45 (UTC 22:45)：主触发
   # - 北京时间 12:00 (UTC 04:00)：兜底触发，应对 GitHub schedule 延迟数小时甚至整天跳过
-  # 两次触发都先读签到状态缓存：当天已成功签到的运行直接跳过脚本，不登录雨云、不重复签到
+  # 两次触发都先读按账号签到状态缓存（temp/checkin-state.json，只存账号哈希）：
+  # 定时/push 全部账号今日已完成才整批跳过，部分完成只跑未完成账号；
+  # 手动触发（workflow_dispatch）永不跳过，传 IGNORE_CHECKIN_STATE=true 全部重跑
   schedule:
     - cron: '45 22 * * *'
     - cron: '0 4 * * *'
@@ -60,33 +62,27 @@ jobs:
           TZ: Asia/Shanghai
         run: echo "date=$(date +%F)" >> "$GITHUB_OUTPUT"
 
-      # 3. 恢复签到状态缓存：文件里只存最近一次成功签到的日期
-      # key 带日期和 run_id，保证每次运行都能写入新缓存；restore-keys 取最近一次
+      # 3. 恢复按账号签到状态缓存（日期 + 已完成账号 sha256 前16位）
+      # restore 与 save 拆开：save 用 if: always()，部分成功/失败也保存已完成账号
       - name: 恢复签到状态缓存
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: temp/checkin-state.txt
+          path: temp/checkin-state.json
           key: checkin-state-${{ steps.today.outputs.date }}-${{ github.run_id }}
           restore-keys: |
             checkin-state-
 
-      # 4. 当日已成功签到则跳过后续全部步骤；缓存里是旧日期即视为过期，正常执行
-      - name: 判断今日是否已签到
+      # 4. 安装 Chrome 前判断是否整批跳过（纯标准库小模块，系统 python3 即可）：
+      # 定时/push 全部账号今日已完成才 skip；workflow_dispatch 永不跳过
+      - name: 判断今日是否全部已签到
         id: state
         env:
-          TODAY: ${{ steps.today.outputs.date }}
+          RAINYUN_USERNAME: ${{ github.event.inputs.test_username || secrets.RAINYUN_USERNAME }}
+          IGNORE_CHECKIN_STATE: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           mkdir -p temp
-          LAST="$(cat temp/checkin-state.txt 2>/dev/null || true)"
-          if [ "$LAST" = "$TODAY" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "今日（$TODAY）已签到成功，跳过本次执行"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "最近成功签到日期: ${LAST:-无}，本次需要执行"
-          fi
-          # 缓存路径必须存在才能保存；执行失败时不写入今天的日期，不会被误判为已签到
-          [ -f temp/checkin-state.txt ] || : > temp/checkin-state.txt
+          python3 script/checkin_state.py check
+          [ -f temp/checkin-state.json ] || echo '{"date":"","completed":[]}' > temp/checkin-state.json
 
       # 5. 安装中文字体并设置上海时区
       - name: 安装中文字体并设置上海时区
@@ -162,6 +158,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SMTP_TO: ${{ secrets.SMTP_TO }}
           # 运行配置
+          IGNORE_CHECKIN_STATE: ${{ github.event_name == 'workflow_dispatch' }}
           RUN_MODE: 'once'  # 单次运行模式，执行完就退出
           CLEAN_BROWSER: 'true'  # 干净浏览器：不注入 stealth/指纹脚本，Xvfb 有头运行
           DEBUG: 'false'
@@ -175,12 +172,14 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24" python rainyun.py
 
-      # 11. 签到成功才记录日期，写入后由缓存 post 步骤保存，当天后续运行据此跳过
-      - name: 记录今日已签到
-        if: steps.checkin.outcome == 'success'
-        env:
-          TODAY: ${{ steps.today.outputs.date }}
-        run: echo "$TODAY" > temp/checkin-state.txt
+      # 11. 保存按账号状态缓存：always() 执行，部分成功也保存已完成账号，
+      # 当天后续定时运行只重试未完成账号；凭据类不可重试失败不标红（脚本 exit 0 + warning）
+      - name: 保存签到状态缓存
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: temp/checkin-state.json
+          key: checkin-state-${{ steps.today.outputs.date }}-${{ github.run_id }}
 
       # 12. 上传日志（可选，方便排查问题）
       - name: 上传日志

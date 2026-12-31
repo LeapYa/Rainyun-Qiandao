@@ -13,6 +13,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger(__name__)
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "script"))
+from checkin_state import (  # noqa: E402
+    account_key, decide_exit_code, is_retryable_failure, load_state,
+    save_state, update_state_with_results,
+)
+
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 MARKDOWN_ESCAPES = str.maketrans({char: f"\\{char}" for char in punctuation})
 MARKDOWN_REPORT_KEYS = ('markdown_full', 'markdown_lite', 'summary_markdown')
@@ -2302,8 +2308,20 @@ def run_all_accounts():
             'failed_proxies': set(),  # 本轮重试内已失败过的代理 IP，下次抓取时跳过
         }
     
-    # 待执行的账号列表
-    pending_accounts = list(accounts)
+    # 按账号状态文件过滤：定时/push 只跑今日未完成账号，已完成生成跳过成功结果；
+    # workflow_dispatch 由 workflow 传 IGNORE_CHECKIN_STATE=true，永不跳过、全部重跑
+    ignore_state = os.getenv("IGNORE_CHECKIN_STATE", "").lower() == "true"
+    checkin_state = load_state()
+    done_keys = set() if ignore_state else set(checkin_state.get("completed") or [])
+    pending_accounts = []
+    for username, password in accounts:
+        if account_key(username) in done_keys:
+            results[username]['result'] = {
+                'status': True, 'msg': '今日已签到，跳过（状态文件）', 'points': 0, 'skipped': True,
+            }
+            logger.info(f"账号 {results[username]['index']} 今日已签到，跳过")
+        else:
+            pending_accounts.append((username, password))
     current_attempt = 0
     
     while pending_accounts and current_attempt <= max_retries:
@@ -2365,8 +2383,8 @@ def run_all_accounts():
                         if result.get('proxy_failed') and result.get('proxy'):
                             results[username]['failed_proxies'].add(result['proxy'])
                         results[username]['retry_count'] += 1
-                        # 还没达到最大重试次数，加入待重试列表
-                        if results[username]['retry_count'] <= max_retries:
+                        # 凭据类失败不可重试；其余未达最大重试次数才加入待重试列表
+                        if is_retryable_failure(result) and results[username]['retry_count'] <= max_retries:
                             # 注意：这里不能直接 append 到 failed_accounts，因为主线程在等待所有 future 完成
                             # 但在这里 append 是安全的，因为 failed_accounts 是局部变量，且只在当前 while 循环迭代中使用
                             failed_accounts.append((username, results[username]['password']))
@@ -2534,7 +2552,20 @@ def run_all_accounts():
     logger.info("任务完成，执行最终清理...")
     cleanup_zombie_processes()
     
-    return success_count > 0
+    # 成功账号写入按账号状态文件（temp/checkin-state.json，cache always 保存），
+    # 当天后续定时运行只重试未完成账号
+    try:
+        save_state(update_state_with_results(
+            checkin_state, [u for u, _ in accounts], final_results))
+    except Exception as e:
+        logger.warning(f"写入签到状态文件失败: {e}")
+
+    # 退出码：无成功或存在可重试失败 -> exit 1；只剩凭据类不可重试失败 -> exit 0 + warning
+    exit_code, warning = decide_exit_code(final_results)
+    if warning:
+        logger.warning(warning)
+        print(f"::warning::{warning}")
+    return exit_code == 0
 
 
 DEFAULT_PAGE_LOAD_TIMEOUT = 30
